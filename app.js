@@ -5,8 +5,8 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 9 · dec 12';
-const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta' }, window.CONFIG || {});
+const BUILD = 'build 10 · dec 12';
+const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -383,7 +383,9 @@ const Player = {
   // if streaming fails on this device, fetch the whole file once (not saved) and carry on from the same spot
   async fallback() {
     const t = this.current(); if (!t || !this.streaming) return;
-    this.streaming = false; store.set('noStream', true); const at = audio.currentTime || 0, my = ++this.token;
+    const wasDirect = audio.src.includes('key=');
+    this.streaming = false; const at = audio.currentTime || 0, my = ++this.token;
+    if (wasDirect) { toast('direct stream failed — is the folder shared by link?'); } else store.set('noStream', true);
     this.loading = true; UI.transport();
     try {
       const blob = await Files.get(t, false); if (my !== this.token) return;
@@ -424,7 +426,7 @@ audio.addEventListener('ended', () => { if (Player.repeat === 'one') { audio.cur
 audio.addEventListener('play', () => UI.transport());
 audio.addEventListener('playing', () => { Player.loading = false; UI.transport(); });
 audio.addEventListener('waiting', () => { if (Player.streaming) { Player.loading = true; UI.transport(); } });
-audio.addEventListener('error', () => { if (Player.streaming && audio.src.includes('/__stream/')) Player.fallback(); });
+audio.addEventListener('error', () => { if (Player.streaming && (audio.src.includes('/__stream/') || audio.src.includes('key='))) Player.fallback(); });
 audio.addEventListener('pause', () => UI.transport());
 audio.addEventListener('loadedmetadata', () => { const t = Player.current(); if (t) setDur(t, audio.duration); UI.time(); });
 audio.addEventListener('timeupdate', () => UI.time());
@@ -503,8 +505,13 @@ function trySilent() {
 
 /* ---------- streaming through the service worker ---------- */
 const Stream = {
-  ready() { return !DEMO && !!navigator.serviceWorker?.controller && !!Auth.token() && !store.get('noStream', false); },
-  url(t) { return new URL(`./__stream/${encodeURIComponent(t.id)}?s=${t.size || 0}&m=${encodeURIComponent(t.mime)}`, location.href).href; },
+  // direct: link-shared files + API key → Safari streams straight from Google. worker: private relay inside the app.
+  direct() { return !DEMO && !!CFG.API_KEY && !store.get('noDirect', false); },
+  ready() { return this.direct() || (!DEMO && !!navigator.serviceWorker?.controller && !!Auth.token() && !store.get('noStream', false)); },
+  url(t) {
+    if (this.direct()) return `${API}/files/${encodeURIComponent(t.id)}?alt=media&key=${encodeURIComponent(CFG.API_KEY)}`;
+    return new URL(`./__stream/${encodeURIComponent(t.id)}?s=${t.size || 0}&m=${encodeURIComponent(t.mime)}`, location.href).href;
+  },
   sendToken() { // the token goes only to this app's own background worker, never into a URL
     const a = store.get('auth', null), tok = Auth.token(); if (!tok) return;
     navigator.serviceWorker?.controller?.postMessage({ type: 'token', token: tok, exp: a.exp });

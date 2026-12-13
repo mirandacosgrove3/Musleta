@@ -6,5 +6,7 @@ window.CONFIG = {
   // leave empty: sign-in returns to whatever address you opened the app from.
   // That address must be listed (exactly, capital letters included) under the Google client's Authorized redirect URIs.
   REDIRECT_URI: '',
+  // optional: a Google API key + the musleta folder shared as "anyone with the link" = songs stream straight from Google (fastest)
+  API_KEY: '',
   APP_NAME: 'musleta'
 };
