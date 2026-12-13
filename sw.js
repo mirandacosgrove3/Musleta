@@ -1,6 +1,6 @@
 // App shell only. Audio and covers are cached by the page itself (Cache Storage),
 // Google API requests are never touched here.
-const SHELL = 'shell-v2';
+const SHELL = 'shell-v3';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icon-180.png', 'icon-192.png', 'icon-512.png'];
 

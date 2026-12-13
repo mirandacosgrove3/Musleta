@@ -3,7 +3,8 @@
 window.CONFIG = {
   CLIENT_ID: '521377362513-ku42on1hv9vvvvcbfben41736du18bfh.apps.googleusercontent.com',
   ROOT_FOLDER: 'musleta',   // the Drive folder that holds your project folders (changeable in settings)
-  // must match an Authorized redirect URI on the Google client, character for character
-  REDIRECT_URI: 'https://mirandacosgrove3.github.io/musleta/',
+  // leave empty: sign-in returns to whatever address you opened the app from.
+  // That address must be listed (exactly, capital letters included) under the Google client's Authorized redirect URIs.
+  REDIRECT_URI: '',
   APP_NAME: '[ ]'
 };
