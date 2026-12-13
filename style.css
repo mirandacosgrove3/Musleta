@@ -91,6 +91,17 @@ input { font: inherit; color: inherit; }
 .full-title-row h3 { flex: 1; min-width: 0; }
 .opts-btn { font-size: 14px; color: var(--dim); padding: 8px 0 8px 6px; flex: none; }
 .scrim.top { z-index: 31; }
+.track.tagrow { background: var(--tagbg); margin: 0 -10px; padding: 0 10px; border-top-color: transparent; }
+.track.tagtext .t { color: var(--tag); }
+.card.tagrow .card-name { background: var(--tagbg); padding: 3px 6px; margin-left: -6px; }
+.card.tagtext .card-name { color: var(--tag); }
+.chk { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.2px var(--dim); display: inline-block; vertical-align: middle; }
+.track.picked .chk { background: var(--fg); box-shadow: inset 0 0 0 1.2px var(--fg), inset 0 0 0 4px var(--bg); }
+.tracks.selecting .track .state, .tracks.selecting .track .handle { visibility: hidden; }
+.selbar { position: fixed; left: 10px; right: 10px; bottom: calc(var(--sb) + 10px); z-index: 22; display: flex; align-items: center; gap: 14px;
+  padding: 10px 12px 10px 16px; background: var(--sheet); border: 1px solid var(--line); box-shadow: 0 10px 40px rgba(0,0,0,.18); }
+.selbar #sel-count { flex: 1; font-size: 14px; }
+body.selecting .mini { display: none; }
 .qpanel { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; margin-top: 4px; }
 .full.show-queue .full-art { display: none; }
 .full.show-queue .qpanel { display: block; }

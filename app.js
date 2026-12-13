@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 17 · dec 13';
+const BUILD = 'build 18 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -555,8 +555,9 @@ const Player = {
   normalize() { this.queue = this.order.map(i => this.queue[i]); this.order = this.queue.map((_, i) => i); },
   edited() { Session.save(); this.prefetch(this.token); Queue.render(); },
   enqueue(t, next) {
-    if (!this.current()) { this.playList([t], 0, false); return; }
-    this.normalize(); this.queue.splice(next ? this.pos + 1 : this.queue.length, 0, t); this.order = this.queue.map((_, i) => i); this.edited();
+    const ts = [].concat(t);
+    if (!this.current()) { this.playList(ts, 0, false); return; }
+    this.normalize(); this.queue.splice(next ? this.pos + 1 : this.queue.length, 0, ...ts); this.order = this.queue.map((_, i) => i); this.edited();
   },
   moveUp(from, to) { this.normalize(); this.queue.splice(to, 0, this.queue.splice(from, 1)[0]); this.order = this.queue.map((_, i) => i); this.edited(); },
   removeAt(i) { this.normalize(); if (i <= this.pos) return; this.queue.splice(i, 1); this.order = this.queue.map((_, i) => i); this.edited(); },
@@ -645,7 +646,7 @@ const Queue = {
     const up = P.order.slice(P.pos + 1).map(i => P.queue[i]), pname = t => projById(t.pid)?.name || '';
     body.innerHTML = `<div class="qhead"><span>up next · ${up.length}${P.shuffle ? ' · shuffled' : ''}</span>${up.length ? '<button class="txt" id="q-clear">clear</button>' : ''}</div>` +
       (up.length ? `<ol class="tracks custom qlist" id="q-list">${up.map((t, k) => `
-        <li class="track" data-i="${P.pos + 1 + k}"><span class="n">${String(k + 1).padStart(2, '0')}</span>
+        <li class="track${Tags.cls(t.id)}"${Tags.css(t.id)} data-i="${P.pos + 1 + k}"><span class="n">${String(k + 1).padStart(2, '0')}</span>
         <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span><span class="dt">${esc(pname(t))}</span></span>
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><button class="qx" aria-label="remove">✕</button><span class="handle" aria-label="drag">≡</span></li>`).join('')}</ol>`
       : '<p class="qempty">nothing up next. hold a song (or use opts) → play next / add to queue.</p>');
@@ -840,12 +841,15 @@ const Tags = {
   of(id) { return this.all[id] || {}; },
   set(id, patch) {
     const t = Object.assign({}, this.of(id), patch);
-    if (!t.star) delete t.star; if (!t.color) delete t.color;
+    if (!t.star) delete t.star; if (!t.color) { delete t.color; delete t.style; } if (!t.style) delete t.style;
     if (Object.keys(t).length) this.all[id] = t; else delete this.all[id];
     store.set('tags', this.all);
   },
-  html(id) { const t = this.of(id);
-    return (t.color ? `<i class="tag-dot" style="background:${COLORS[t.color]}"></i>` : ''); },
+  html() { return ''; }, // colors show as a tinted row or colored text, no dots
+  style(id) { const t = this.of(id); return t.color ? (t.style || store.get('tagStyle', 'row')) : null; },
+  cls(id) { const s = this.style(id); return s ? ' tag' + s : ''; },
+  css(id) { const t = this.of(id); if (!t.color) return ''; const h = COLORS[t.color], n = parseInt(h.slice(1), 16);
+    return ` style="--tag:${h};--tagbg:rgba(${n >> 16},${(n >> 8) & 255},${n & 255},.22)"`; },
   star(id) { return this.of(id).star ? '<span class="star">★</span>' : ''; }
 };
 /* ---------- hold menu: star, color, rename, move, cover, trash ---------- */
@@ -858,13 +862,20 @@ const actRow = (a, label, cls = '') => `<button class="field act ${cls}" data-a=
 function renderItem() {
   const body = $('#item-body'); $('#tag-name').textContent = item.title;
   if (item.mode === 'main') {
-    const t = Tags.of(item.id), real = item.kind === 'project' ? !item.project.loose : true;
-    body.innerHTML = `<button class="field star-row" data-a="star"><span>${t.star ? '★ starred' : '☆ star'}</span><span class="dim">${t.star ? 'tap to unstar' : ''}</span></button>
-      <div class="field"><span class="dim">color</span><div class="swatches"><button data-c="" class="${t.color ? '' : 'on'}" aria-label="no color">✕</button>${
-        Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${t.color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('')}</div></div>` +
-      (item.kind === 'track' ? actRow('playnext', 'play next') + actRow('enqueue', 'add to queue') + actRow('download', Downloads.has(item.id) ? 'remove download' : (Offline.pinned(item.track.pid) ? 'downloaded (project saved offline)' : 'download to phone')) + actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
+    const ids = itemIds(), tags = ids.map(id => Tags.of(id)), multi = item.kind === 'multi';
+    const allStar = tags.every(x => x.star), colors = new Set(tags.map(x => x.color || '')), color = colors.size === 1 ? [...colors][0] : null;
+    const styles = new Set(ids.map(id => Tags.style(id)).filter(Boolean)), style = styles.size === 1 ? [...styles][0] : (styles.size ? null : store.get('tagStyle', 'row'));
+    const real = item.kind === 'project' ? !item.project.loose : true;
+    body.innerHTML = `<button class="field star-row" data-a="star"><span>${multi ? (allStar ? '★ unstar all' : '☆ star all') : (allStar ? '★ starred' : '☆ star')}</span><span class="dim">${!multi && allStar ? 'tap to unstar' : ''}</span></button>
+      <div class="field"><span class="dim">color</span><div class="swatches"><button data-c="" class="${color === '' ? 'on' : ''}" aria-label="no color">✕</button>${
+        Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('')}</div></div>
+      <div class="field"><span class="dim">color shows as</span><div class="seg"><button data-st="row" class="${style === 'row' ? 'on' : ''}">row</button><button data-st="text" class="${style === 'text' ? 'on' : ''}">text</button></div></div>` +
+      (multi ? actRow('playnext', 'play next') + actRow('enqueue', 'add to queue') + actRow('download', 'download all to phone') + actRow('move', 'move to…') + actRow('trash', `move ${ids.length} to trash`, 'danger') : '') +
+      (item.kind === 'track' ? actRow('select', 'select (bulk edit)') + actRow('playnext', 'play next') + actRow('enqueue', 'add to queue') + actRow('download', Downloads.has(item.id) ? 'remove download' : (Offline.pinned(item.track.pid) ? 'downloaded (project saved offline)' : 'download to phone')) + actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
       (item.kind === 'project' && real ? actRow('rename', 'rename') + actRow('cover', item.project.cover ? 'change cover' : 'add cover') + actRow('trash', 'move project to trash', 'danger') : '');
-    $$('.swatches button', body).forEach(b => b.onclick = () => { Tags.set(item.id, { color: b.dataset.c }); renderItem(); rerender(); });
+    $$('.swatches button', body).forEach(b => b.onclick = () => { const c = b.dataset.c;
+      itemIds().forEach(id => Tags.set(id, { color: c, style: c ? (Tags.of(id).style || store.get('tagStyle', 'row')) : '' })); renderItem(); rerender(); Sel.repaint(); });
+    $$('[data-st]', body).forEach(b => b.onclick = () => { store.set('tagStyle', b.dataset.st); itemIds().forEach(id => Tags.set(id, { style: b.dataset.st })); renderItem(); rerender(); Sel.repaint(); });
   } else if (item.mode === 'rename' || item.mode === 'newproject') {
     const isTrack = item.kind === 'track', base = item.mode === 'newproject' ? '' : isTrack ? item.track.name.replace(/\.[a-z0-9]{2,5}$/i, '') : item.project.name;
     body.innerHTML = `<input class="sheet-input" id="item-input" value="${esc(base)}" placeholder="${item.mode === 'newproject' ? 'project name' : 'name'}" autocomplete="off" spellcheck="false">
@@ -873,12 +884,12 @@ function renderItem() {
     const inp = $('#item-input'); setTimeout(() => { inp.focus(); inp.select(); }, 350);
     inp.onkeydown = e => { if (e.key === 'Enter') doSave(); };
   } else if (item.mode === 'move') {
-    const others = sortedProjects().filter(p => p.id !== item.track.pid);
+    const others = sortedProjects().filter(p => p.id !== (item.track?.pid || item.pid));
     body.innerHTML = `<div class="movelist">${others.map(p => `<button class="field act" data-to="${esc(p.id)}"><span>${Tags.html(p.id)}${esc(p.name)}</span><span>${p.tracks.length}</span></button>`).join('')}
       ${actRow('movenew', '+ new project')}</div><div class="sheet-row"><button class="txt" data-a="back">cancel</button></div>`;
     $$('[data-to]', body).forEach(b => b.onclick = () => doMove(projById(b.dataset.to)));
   } else if (item.mode === 'confirm') {
-    const what = item.kind === 'track' ? `“${esc(item.track.title)}”` : `the whole project “${esc(item.project.name)}” and its ${item.project.tracks.length} songs`;
+    const what = item.kind === 'multi' ? `${item.tracks.length} songs` : item.kind === 'track' ? `“${esc(item.track.title)}”` : `the whole project “${esc(item.project.name)}” and its ${item.project.tracks.length} songs`;
     body.innerHTML = `<p class="sheet-note">move ${what} to Google Drive's trash? you can restore it from Drive's trash for 30 days.</p>
       <div class="sheet-row"><button class="txt" data-a="back">cancel</button><button class="pill" data-a="dotrash">move to trash</button></div>`;
   } else if (item.mode === 'busy') {
@@ -886,12 +897,34 @@ function renderItem() {
   }
   $$('[data-a]', body).forEach(b => b.onclick = () => itemAction(b.dataset.a));
 }
+const itemIds = () => item.kind === 'multi' ? item.tracks.map(t => t.id) : [item.id];
+const itemTracks = () => item.kind === 'multi' ? item.tracks : [item.track];
+
+/* ---------- select mode (bulk edit) ---------- */
+const Sel = {
+  on: false, pid: null, ids: new Set(),
+  start(t) { this.on = true; this.pid = t.pid; this.ids = new Set([t.id]); document.body.classList.add('selecting'); this.bar(); UI.project(t.pid, true); },
+  end(quiet) { if (!this.on) return; this.on = false; this.ids.clear(); document.body.classList.remove('selecting'); this.bar(); if (!quiet && openPid) UI.project(openPid, true); },
+  toggle(id) { this.ids.has(id) ? this.ids.delete(id) : this.ids.add(id); $(`.track[data-id="${CSS.escape(id)}"]`)?.classList.toggle('picked', this.ids.has(id)); this.bar(); },
+  all() { const shown = UI._shown || []; const every = shown.every(t => this.ids.has(t.id)); this.ids = every ? new Set() : new Set(shown.map(t => t.id)); UI.project(this.pid, true); this.bar(); },
+  tracks() { return (UI._shown || []).filter(t => this.ids.has(t.id)); },
+  repaint() { if (this.on && openPid) UI.project(openPid, true); },
+  bar() { $('#selbar').hidden = !this.on; if (this.on) $('#sel-count').textContent = this.ids.size + ' selected'; }
+};
+$('#sel-done').onclick = () => Sel.end();
+$('#sel-all').onclick = () => Sel.all();
+$('#sel-edit').onclick = () => { const ts = Sel.tracks(); if (!ts.length) return toast('tap songs to select them');
+  openItem({ kind: 'multi', id: null, title: ts.length === 1 ? ts[0].title : `${ts.length} songs`, tracks: ts, pid: Sel.pid }); };
+
 function needsDrive() { if (DEMO) return false; if (!Auth.token()) { UI.reconnect(); toast('sign in to change Drive'); return true; } return false; }
 function itemAction(a) {
-  if (a === 'star') { Tags.set(item.id, { star: !Tags.of(item.id).star }); renderItem(); rerender(); return; }
+  if (a === 'star') { const ids = itemIds(), all = ids.every(id => Tags.of(id).star); ids.forEach(id => Tags.set(id, { star: !all })); renderItem(); rerender(); Sel.repaint(); return; }
+  if (a === 'select') { const t = item.track; closeItem(); Sel.start(t); return; }
   if (a === 'back') { item.mode = item.kind === 'new' ? 'main' : 'main'; if (item.kind === 'new') return closeItem(); item.moveAfter = false; renderItem(); return; }
+  if (a === 'download' && item.kind === 'multi') { const ts = item.tracks.filter(t => !Downloads.has(t.id)); closeItem(); Sel.end();
+    toast(`downloading ${ts.length}…`); (async () => { for (const t of ts) await Downloads.toggle(t); })(); return; }
   if (a === 'download') { Downloads.toggle(item.track); renderItem(); return; }
-  if (a === 'playnext' || a === 'enqueue') { Player.enqueue(item.track, a === 'playnext'); toast(a === 'playnext' ? 'plays next' : 'added to queue'); closeItem(); return; }
+  if (a === 'playnext' || a === 'enqueue') { Player.enqueue(item.kind === 'multi' ? item.tracks : item.track, a === 'playnext'); if (item.kind === 'multi') Sel.end(); toast(a === 'playnext' ? 'plays next' : 'added to queue'); closeItem(); return; }
   if (['rename', 'move', 'trash', 'cover', 'movenew'].includes(a) && needsDrive()) return;
   if (a === 'rename') { item.mode = 'rename'; renderItem(); }
   else if (a === 'move') { item.mode = 'move'; renderItem(); }
@@ -921,7 +954,7 @@ async function doSave() {
     const moveAfter = item.moveAfter;
     return busy('creating “' + v + '”…', async () => {
       const p = await newFolder(v);
-      if (moveAfter) await moveTrack(item.track, p); else { rerender(); UI.project(p.id); }
+      if (moveAfter) { for (const t of itemTracks()) await moveTrack(t, p, true); toast('moved to ' + p.name); Sel.end(); } else { rerender(); UI.project(p.id); }
       rerender();
     });
   }
@@ -934,23 +967,26 @@ async function doSave() {
   const p = item.project; if (v === p.name) return closeItem();
   return busy('renaming…', async () => { if (!DEMO) await Drive.rename(p.id, v); p.name = v; rerender(); });
 }
-async function moveTrack(t, to) {
+async function moveTrack(t, to, quiet) {
   const from = projById(t.pid);
   if (!DEMO) await Drive.move(t.id, t.pid, to.id);
   if (from) from.tracks = from.tracks.filter(x => x.id !== t.id);
   t.pid = to.id; to.tracks.push(t); to.tracks.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   to.added = Math.max(to.added || 0, t.created || 0);
-  toast('moved to ' + to.name);
+  if (!quiet) toast('moved to ' + to.name);
 }
-function doMove(to) { const t = item.track; return busy('moving…', async () => { await moveTrack(t, to); rerender(); }); }
+function doMove(to) { const ts = itemTracks(); return busy(ts.length > 1 ? `moving ${ts.length} songs…` : 'moving…', async () => {
+  for (const t of ts) await moveTrack(t, to, true); toast(`moved ${ts.length > 1 ? ts.length + ' songs ' : ''}to ${to.name}`); Sel.end(); rerender(); }); }
 function doTrash() {
-  if (item.kind === 'track') {
-    const t = item.track;
-    return busy('moving to trash…', async () => {
-      if (!DEMO) await Drive.trash(t.id);
-      const p = projById(t.pid); if (p) p.tracks = p.tracks.filter(x => x.id !== t.id);
-      if (Player.current()?.id === t.id) Player.next();
-      rerender(); toast('in Drive trash (restorable for 30 days)');
+  if (item.kind === 'track' || item.kind === 'multi') {
+    const ts = itemTracks();
+    return busy(ts.length > 1 ? `moving ${ts.length} songs to trash…` : 'moving to trash…', async () => {
+      for (const t of ts) {
+        if (!DEMO) await Drive.trash(t.id);
+        const p = projById(t.pid); if (p) p.tracks = p.tracks.filter(x => x.id !== t.id);
+        if (Player.current()?.id === t.id) Player.next();
+      }
+      Sel.end(); rerender(); toast('in Drive trash (restorable for 30 days)');
     });
   }
   const p = item.project;
@@ -1083,7 +1119,7 @@ const UI = {
     empty.hidden = true;
     const cur = Player.current();
     grid.innerHTML = sortedProjects().map(p => `
-      <button class="card" data-pid="${esc(p.id)}">
+      <button class="card${Tags.cls(p.id)}"${Tags.css(p.id)} data-pid="${esc(p.id)}">
         <div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>
         <div class="card-name">${Tags.html(p.id)}${esc(p.name)}${Tags.star(p.id)}</div>
         <div class="card-sub">${cur && cur.pid === p.id ? '<i class="playing-dot"></i>' : ''}${p.tracks.length} ${p.tracks.length === 1 ? 'song' : 'songs'}${Offline.pinned(p.id) ? ' · offline' : ''}</div>
@@ -1115,21 +1151,23 @@ const UI = {
       Object.keys(COLORS).filter(c => used.has(c)).map(c => `<button data-f="${c}" class="${f === c ? 'on' : ''}" aria-label="${c}"><i class="tag-dot" style="background:${COLORS[c]}"></i></button>`).join('');
     $$('button', fl).forEach(b => b.onclick = () => { filterBy[pid] = b.dataset.f; UI.project(pid, true); });
     const shown = f === 'all' ? list : list.filter(t => f === 'star' ? Tags.of(t.id).star : Tags.of(t.id).color === f);
-    const dragOk = custom && f === 'all';
+    const dragOk = custom && f === 'all' && !Sel.on;
+    UI._shown = shown; $('#tracks').classList.toggle('selecting', Sel.on);
     $('#btn-sort').textContent = 'sort: ' + sort.label;
     $('#btn-sort').onclick = () => { TrackSort.next(pid, list); UI.project(pid, true); };
     $('#tracks').innerHTML = shown.map((t, i) => `
-      <li class="track${cur && cur.id === t.id ? ' now' : ''}" data-id="${esc(t.id)}" data-i="${i}">
-        <span class="n">${String(i + 1).padStart(2, '0')}</span>
+      <li class="track${cur && cur.id === t.id ? ' now' : ''}${Tags.cls(t.id)}${Sel.on && Sel.ids.has(t.id) ? ' picked' : ''}"${Tags.css(t.id)} data-id="${esc(t.id)}" data-i="${i}">
+        <span class="n">${Sel.on ? '<i class="chk"></i>' : String(i + 1).padStart(2, '0')}</span>
         <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span>${t[field] ? `<span class="dt">${field === 'created' ? 'added ' : ''}${fmtDate(t[field])}</span>` : ''}</span>
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i>${dragOk ? '<span class="handle" aria-label="drag to reorder">≡</span>' : ''}</li>`).join('');
     $('#tracks').classList.toggle('custom', dragOk);
     if (dragOk) enableReorder($('#tracks'), (a, b, rows) => { const ids = rows.map(r => r.dataset.id); ids.splice(b, 0, ids.splice(a, 1)[0]); store.set('order:' + pid, ids); }, () => UI.project(pid, true));
-    $$('.track').forEach(li => longPress(li, () => { const t = shown[+li.dataset.i]; openItem({ kind: 'track', id: t.id, title: t.title, track: t }); }));
+    $$('.track').forEach(li => longPress(li, () => { if (Sel.on) return; const t = shown[+li.dataset.i]; openItem({ kind: 'track', id: t.id, title: t.title, track: t }); }));
     $('#btn-add').hidden = DEMO;
     $('#btn-add').onclick = () => { if (needsDrive()) return; addTo = p; $('#pick-audio').value = ''; $('#pick-audio').click(); };
     $$('.track').forEach(li => li.onclick = e => {
       if (e.target.closest('.handle') || wasHeld(li)) return;
+      if (Sel.on) { Sel.toggle(li.dataset.id); return; }
       const i = +li.dataset.i;
       if (Player.current()?.id === shown[i].id) { UI.openFull(); return; }
       Player.playList(shown, i, false); UI.markNow();
@@ -1141,7 +1179,7 @@ const UI = {
     $('#project').classList.remove('off'); $('#home').classList.add('under');
     if (!silent) $('#project').scrollTop = 0;
   },
-  closeProject() { openPid = null; $('#project').classList.add('off'); $('#home').classList.remove('under'); UI.home(); },
+  closeProject() { Sel.end(true); openPid = null; $('#project').classList.add('off'); $('#home').classList.remove('under'); UI.home(); },
   pin(p) { $('#btn-pin').textContent = Offline.pinned(p.id) ? 'saved offline ✓' : 'save offline'; },
   async trackState(id) {
     const li = $(`.track[data-id="${CSS.escape(id)}"]`); if (!li) return;
