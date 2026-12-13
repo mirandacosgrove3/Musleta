@@ -5,10 +5,11 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 7 · dec 12';
+const BUILD = 'build 8 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
-const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const SCOPE = 'https://www.googleapis.com/auth/drive';
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const API = 'https://www.googleapis.com/drive/v3';
 const TRACK_CACHE = 'tracks-v1', COVER_CACHE = 'covers-v1';
 const KEY_BASE = new URL('./__cache/', location.href).href;
@@ -25,6 +26,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 class AuthError extends Error { constructor() { super('auth'); this.name = 'AuthError'; } }
 class NoRootError extends Error { constructor() { super('noroot'); this.name = 'NoRootError'; } }
+class ScopeError extends Error { constructor() { super('scope'); this.name = 'ScopeError'; } }
 
 let toastT;
 function toast(msg, ms = 2600) {
@@ -43,7 +45,8 @@ const ICON = {
 
 /* ---------- auth (OAuth 2.0 redirect flow, token lives ~1h) ---------- */
 const Auth = {
-  token() { const t = store.get('auth', null); return t && t.exp > Date.now() + 60e3 ? t.access : null; },
+  // a token only counts if it carries the current permission (old read-only tokens need one re-sign-in)
+  token() { const t = store.get('auth', null); return t && t.exp > Date.now() + 60e3 && (t.scope || '').split(' ').includes(SCOPE) ? t.access : null; },
   redirectUri() { return CFG.REDIRECT_URI || (location.origin + location.pathname); },
   begin(silent) {
     const state = Array.from(crypto.getRandomValues(new Uint32Array(3))).join('');
@@ -63,7 +66,7 @@ const Auth = {
     const expected = store.get('oauth_state', null); store.del('oauth_state');
     if (!expected || q.get('state') !== expected) return { error: 'state_mismatch' };
     if (q.get('error')) return { error: q.get('error') };
-    store.set('auth', { access: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000 });
+    store.set('auth', { access: q.get('access_token'), scope: q.get('scope') || '', exp: Date.now() + (+q.get('expires_in') || 3600) * 1000 });
     store.set('signed_in', true);
     return { ok: true };
   },
@@ -79,6 +82,48 @@ async function gapi(path, params = {}, raw = false) {
   if (!res.ok) throw new Error('Drive error ' + res.status);
   return raw ? res : res.json();
 }
+async function gsend(method, path, params = {}, body) {
+  const tok = Auth.token(); if (!tok) throw new AuthError();
+  const qs = new URLSearchParams(params).toString();
+  const res = await fetch(API + path + (qs ? '?' + qs : ''), { method,
+    headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json; charset=UTF-8' }, body: body ? JSON.stringify(body) : undefined });
+  if (res.status === 401) { store.del('auth'); throw new AuthError(); }
+  if (res.status === 403) { const j = await res.json().catch(() => ({})); if (JSON.stringify(j).includes('insufficient')) throw new ScopeError(); throw new Error('Drive said no (403)'); }
+  if (!res.ok) throw new Error('Drive error ' + res.status);
+  return res.status === 204 ? {} : res.json();
+}
+const TRACK_FIELDS = 'id,name,mimeType,size,createdTime,modifiedTime,md5Checksum';
+const Drive = {
+  rename: (id, name) => gsend('PATCH', '/files/' + id, { fields: 'id,name' }, { name }),
+  move: (id, from, to) => gsend('PATCH', '/files/' + id, { addParents: to, removeParents: from, fields: 'id,parents' }, {}),
+  trash: id => gsend('PATCH', '/files/' + id, { fields: 'id' }, { trashed: true }),
+  mkdir: name => gsend('POST', '/files', { fields: 'id,name,modifiedTime' }, { name, mimeType: FOLDER_MIME, parents: [lib.rootId] }),
+  // keeps the file's own date as Drive's "modified" date, so "file date" sorting stays true
+  async upload(file, parentId, name, onProgress) {
+    const tok = Auth.token(); if (!tok) throw new AuthError();
+    const meta = { name, parents: [parentId] };
+    if (file.lastModified) meta.modifiedTime = new Date(file.lastModified).toISOString();
+    const type = file.type || 'application/octet-stream';
+    const up = 'https://www.googleapis.com/upload/drive/v3/files?fields=' + TRACK_FIELDS + '&uploadType=';
+    const init = await fetch(up + 'resumable', { method: 'POST', body: JSON.stringify(meta), headers: { Authorization: 'Bearer ' + tok,
+      'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type } });
+    if (init.status === 401) { store.del('auth'); throw new AuthError(); }
+    if (init.status === 403) throw new ScopeError();
+    const loc = init.ok && init.headers.get('Location');
+    const send = (url, body, headers) => new Promise((res, rej) => {
+      const x = new XMLHttpRequest(); x.open(url === loc ? 'PUT' : 'POST', url);
+      Object.entries(headers).forEach(([k, v]) => x.setRequestHeader(k, v));
+      x.upload.onprogress = e => e.lengthComputable && onProgress?.(e.loaded / e.total);
+      x.onload = () => x.status < 300 ? res(JSON.parse(x.responseText || '{}')) : rej(new Error('upload failed (' + x.status + ')'));
+      x.onerror = () => rej(new Error('upload failed (network)')); x.send(body);
+    });
+    if (loc) return send(loc, file, { 'Content-Type': type });
+    // fallback if the browser can't read the resumable upload address: single multipart request
+    const b = 'musleta' + Math.random().toString(36).slice(2);
+    const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: ${type}\r\n\r\n`, file, `\r\n--${b}--`]);
+    return send(up + 'multipart', body, { Authorization: 'Bearer ' + tok, 'Content-Type': 'multipart/related; boundary=' + b });
+  }
+};
 async function listAll(q, fields) {
   const out = []; let pageToken;
   do {
@@ -136,7 +181,7 @@ async function scanDrive() {
   loose.loose = true;
   if (loose.tracks.length) projects.push(loose);
   if (!store.get('email', '')) gapi('/about', { fields: 'user(emailAddress)' }).then(r => store.set('email', r.user.emailAddress)).catch(() => {});
-  return { root, projects, scanned: Date.now() };
+  return { root, rootId, projects, scanned: Date.now() };
 }
 
 /* ---------- demo source (generated audio, no network) ---------- */
@@ -487,18 +532,145 @@ const Tags = {
     return (t.color ? `<i class="tag-dot" style="background:${COLORS[t.color]}"></i>` : ''); },
   star(id) { return this.of(id).star ? '<span class="star">★</span>' : ''; }
 };
-let tagTarget = null; // { id, name, after }
-function openTags(id, name, after) {
-  tagTarget = { id, after }; $('#tag-name').textContent = name; renderTagSheet(); openSheet('#tagsheet');
+/* ---------- hold menu: star, color, rename, move, cover, trash ---------- */
+let item = null; // { kind: 'track'|'project'|'new', id, title, track, project, mode }
+const projById = id => lib?.projects.find(p => p.id === id);
+function openItem(o) { item = Object.assign({ mode: 'main' }, o); renderItem(); openSheet('#tagsheet'); }
+function closeItem() { closeSheet('#tagsheet'); item = null; }
+function rerender() { store.set('lib', lib); UI.home(); if (openPid) { if (projById(openPid)) UI.project(openPid, true); else UI.closeProject(); } UI.starBtn?.(); }
+const actRow = (a, label, cls = '') => `<button class="field act ${cls}" data-a="${a}"><span>${label}</span><span>›</span></button>`;
+function renderItem() {
+  const body = $('#item-body'); $('#tag-name').textContent = item.title;
+  if (item.mode === 'main') {
+    const t = Tags.of(item.id), real = item.kind === 'project' ? !item.project.loose : true;
+    body.innerHTML = `<button class="field star-row" data-a="star"><span>${t.star ? '★ starred' : '☆ star'}</span><span class="dim">${t.star ? 'tap to unstar' : ''}</span></button>
+      <div class="field"><span class="dim">color</span><div class="swatches"><button data-c="" class="${t.color ? '' : 'on'}" aria-label="no color">✕</button>${
+        Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${t.color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('')}</div></div>` +
+      (item.kind === 'track' ? actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
+      (item.kind === 'project' && real ? actRow('rename', 'rename') + actRow('cover', item.project.cover ? 'change cover' : 'add cover') + actRow('trash', 'move project to trash', 'danger') : '');
+    $$('.swatches button', body).forEach(b => b.onclick = () => { Tags.set(item.id, { color: b.dataset.c }); renderItem(); rerender(); });
+  } else if (item.mode === 'rename' || item.mode === 'newproject') {
+    const isTrack = item.kind === 'track', base = item.mode === 'newproject' ? '' : isTrack ? item.track.name.replace(/\.[a-z0-9]{2,5}$/i, '') : item.project.name;
+    body.innerHTML = `<input class="sheet-input" id="item-input" value="${esc(base)}" placeholder="${item.mode === 'newproject' ? 'project name' : 'name'}" autocomplete="off" spellcheck="false">
+      ${isTrack ? '<p class="dim sheet-note">a leading number like “01 ” sets track order and is hidden from the title.</p>' : ''}
+      <div class="sheet-row"><button class="txt" data-a="back">cancel</button><button class="pill" data-a="save">${item.mode === 'newproject' ? 'create' : 'save'}</button></div>`;
+    const inp = $('#item-input'); setTimeout(() => { inp.focus(); inp.select(); }, 350);
+    inp.onkeydown = e => { if (e.key === 'Enter') doSave(); };
+  } else if (item.mode === 'move') {
+    const others = sortedProjects().filter(p => p.id !== item.track.pid);
+    body.innerHTML = `<div class="movelist">${others.map(p => `<button class="field act" data-to="${esc(p.id)}"><span>${Tags.html(p.id)}${esc(p.name)}</span><span>${p.tracks.length}</span></button>`).join('')}
+      ${actRow('movenew', '+ new project')}</div><div class="sheet-row"><button class="txt" data-a="back">cancel</button></div>`;
+    $$('[data-to]', body).forEach(b => b.onclick = () => doMove(projById(b.dataset.to)));
+  } else if (item.mode === 'confirm') {
+    const what = item.kind === 'track' ? `“${esc(item.track.title)}”` : `the whole project “${esc(item.project.name)}” and its ${item.project.tracks.length} songs`;
+    body.innerHTML = `<p class="sheet-note">move ${what} to Google Drive's trash? you can restore it from Drive's trash for 30 days.</p>
+      <div class="sheet-row"><button class="txt" data-a="back">cancel</button><button class="pill" data-a="dotrash">move to trash</button></div>`;
+  } else if (item.mode === 'busy') {
+    body.innerHTML = `<p class="sheet-note dim">${esc(item.msg || 'working…')}</p>`;
+  }
+  $$('[data-a]', body).forEach(b => b.onclick = () => itemAction(b.dataset.a));
 }
-function renderTagSheet() {
-  const t = Tags.of(tagTarget.id);
-  $('#tag-star').innerHTML = t.star ? '<span>★ starred</span><span class="dim">tap to unstar</span>' : '<span>☆ star</span><span></span>';
-  $('#tag-colors').innerHTML = `<button data-c="" class="${t.color ? '' : 'on'}" aria-label="no color">✕</button>` +
-    Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${t.color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('');
-  $$('#tag-colors button').forEach(b => b.onclick = () => { Tags.set(tagTarget.id, { color: b.dataset.c }); renderTagSheet(); tagTarget.after(); });
+function needsDrive() { if (DEMO) return false; if (!Auth.token()) { UI.reconnect(); toast('sign in to change Drive'); return true; } return false; }
+function itemAction(a) {
+  if (a === 'star') { Tags.set(item.id, { star: !Tags.of(item.id).star }); renderItem(); rerender(); return; }
+  if (a === 'back') { item.mode = item.kind === 'new' ? 'main' : 'main'; if (item.kind === 'new') return closeItem(); item.moveAfter = false; renderItem(); return; }
+  if (['rename', 'move', 'trash', 'cover', 'movenew'].includes(a) && needsDrive()) return;
+  if (a === 'rename') { item.mode = 'rename'; renderItem(); }
+  else if (a === 'move') { item.mode = 'move'; renderItem(); }
+  else if (a === 'movenew') { item.mode = 'newproject'; item.moveAfter = true; renderItem(); }
+  else if (a === 'trash') { item.mode = 'confirm'; renderItem(); }
+  else if (a === 'cover') { coverFor = item.project; closeItem(); $('#pick-cover').value = ''; $('#pick-cover').click(); }
+  else if (a === 'save') doSave();
+  else if (a === 'dotrash') doTrash();
 }
-$('#tag-star').onclick = () => { Tags.set(tagTarget.id, { star: !Tags.of(tagTarget.id).star }); renderTagSheet(); tagTarget.after(); };
+function driveError(e) {
+  if (e instanceof AuthError || e instanceof ScopeError) { UI.reconnect(); toast('sign in again to change Drive'); }
+  else { console.error(e); toast(e.message || 'something went wrong'); }
+}
+async function busy(msg, fn) {
+  const it = item; it.mode = 'busy'; it.msg = msg; renderItem();
+  try { await fn(); closeItem(); } catch (e) { driveError(e); if (item === it) { it.mode = 'main'; renderItem(); } }
+}
+async function newFolder(name) {
+  if (DEMO) { const p = { id: 'n' + Date.now(), name, tracks: [], cover: null, modified: Date.now(), added: Date.now(), first: Infinity }; lib.projects.unshift(p); return p; }
+  const f = await Drive.mkdir(name);
+  const p = { id: f.id, name: f.name, tracks: [], cover: null, modified: Date.now(), added: Date.now(), first: Infinity }; lib.projects.unshift(p); return p;
+}
+async function doSave() {
+  const v = ($('#item-input')?.value || '').trim(); if (!v) return;
+  if (/[\/\\]/.test(v)) { toast('names can’t contain / or \\'); return; }
+  if (item.mode === 'newproject') {
+    const moveAfter = item.moveAfter;
+    return busy('creating “' + v + '”…', async () => {
+      const p = await newFolder(v);
+      if (moveAfter) await moveTrack(item.track, p); else { rerender(); UI.project(p.id); }
+      rerender();
+    });
+  }
+  if (item.kind === 'track') {
+    const t = item.track, ext = (t.name.match(/\.[a-z0-9]{2,5}$/i) || [''])[0], name = v + ext;
+    if (name === t.name) return closeItem();
+    return busy('renaming…', async () => { if (!DEMO) await Drive.rename(t.id, name); t.name = name; t.title = cleanTitle(name);
+      const p = projById(t.pid); if (p) p.tracks.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })); rerender(); UI.nowPlaying(); });
+  }
+  const p = item.project; if (v === p.name) return closeItem();
+  return busy('renaming…', async () => { if (!DEMO) await Drive.rename(p.id, v); p.name = v; rerender(); });
+}
+async function moveTrack(t, to) {
+  const from = projById(t.pid);
+  if (!DEMO) await Drive.move(t.id, t.pid, to.id);
+  if (from) from.tracks = from.tracks.filter(x => x.id !== t.id);
+  t.pid = to.id; to.tracks.push(t); to.tracks.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  to.added = Math.max(to.added || 0, t.created || 0);
+  toast('moved to ' + to.name);
+}
+function doMove(to) { const t = item.track; return busy('moving…', async () => { await moveTrack(t, to); rerender(); }); }
+function doTrash() {
+  if (item.kind === 'track') {
+    const t = item.track;
+    return busy('moving to trash…', async () => {
+      if (!DEMO) await Drive.trash(t.id);
+      const p = projById(t.pid); if (p) p.tracks = p.tracks.filter(x => x.id !== t.id);
+      if (Player.current()?.id === t.id) Player.next();
+      rerender(); toast('in Drive trash (restorable for 30 days)');
+    });
+  }
+  const p = item.project;
+  return busy('moving project to trash…', async () => {
+    if (!DEMO) await Drive.trash(p.id);
+    lib.projects = lib.projects.filter(x => x.id !== p.id);
+    if (openPid === p.id) UI.closeProject();
+    rerender(); toast('project in Drive trash (restorable for 30 days)');
+  });
+}
+
+/* uploads: songs into a project, or a new cover */
+let coverFor = null, addTo = null;
+async function uploadSongs(files, p) {
+  const list = [...files].filter(f => isAudio({ name: f.name, mimeType: f.type }));
+  if (!list.length) { toast('no audio files picked'); return; }
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    try {
+      await Drive.upload(f, p.id, f.name, pr => toast(`uploading ${i + 1}/${list.length} · ${Math.round(pr * 100)}%`, 4000));
+    } catch (e) { driveError(e); return; }
+  }
+  toast(list.length === 1 ? 'added 1 song' : `added ${list.length} songs`);
+  await refresh();
+}
+$('#pick-audio').onchange = e => { const p = addTo; if (p && e.target.files.length) uploadSongs(e.target.files, p); };
+$('#pick-cover').onchange = async e => {
+  const f = e.target.files[0], p = coverFor; if (!f || !p) return;
+  try {
+    toast('uploading cover…', 4000);
+    const ext = (f.name.match(/\.[a-z0-9]{2,5}$/i) || ['.jpg'])[0].toLowerCase();
+    if (p.cover) await Drive.trash(p.cover.id); // old cover goes to Drive trash, so the new one is the only image
+    await Drive.upload(f, p.id, 'cover' + ext, pr => toast(`uploading cover · ${Math.round(pr * 100)}%`, 4000));
+    if (p.cover) Covers.urls.delete(p.cover.id);
+    toast('cover updated'); await refresh();
+  } catch (err) { driveError(err); }
+};
+
 // hold ~half a second on a song or project to tag it
 function longPress(el, fn) {
   let timer = null, x0 = 0, y0 = 0;
@@ -578,7 +750,7 @@ const UI = {
     if (DEMO) notice.innerHTML = '<b>demo</b> — generated tones, not your Drive. add your Google client ID in <b>config.js</b> to connect.';
     if (!DEMO && !Auth.token() && !lib) {
       grid.innerHTML = ''; empty.hidden = false;
-      empty.innerHTML = `<h2>${esc(CFG.APP_NAME)}</h2><p>your songs, from your Google Drive.<br><span class="dim">signs in read-only. nothing is uploaded anywhere.</span></p>
+      empty.innerHTML = `<h2>${esc(CFG.APP_NAME)}</h2><p>your songs, from your Google Drive.<br><span class="dim">plays and organizes what's in your <b>${esc((store.get('root', '') || CFG.ROOT_FOLDER).trim())}</b> folder. deleting always goes to Drive's trash.</span></p>
         <button class="pill" id="btn-connect">connect Google Drive</button>`;
       $('#btn-connect').onclick = () => Auth.begin(false); return;
     }
@@ -601,7 +773,7 @@ const UI = {
     $$('.card', grid).forEach(el => {
       const p = lib.projects.find(x => x.id === el.dataset.pid);
       el.onclick = () => { if (wasHeld(el)) return; UI.project(p.id); };
-      longPress(el, () => openTags(p.id, p.name, () => UI.home()));
+      longPress(el, () => openItem({ kind: 'project', id: p.id, title: p.name, project: p }));
       if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', el); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
     });
   },
@@ -635,7 +807,9 @@ const UI = {
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i>${dragOk ? '<span class="handle" aria-label="drag to reorder">≡</span>' : ''}</li>`).join('');
     $('#tracks').classList.toggle('custom', dragOk);
     if (dragOk) enableReorder($('#tracks'), pid, () => UI.project(pid, true));
-    $$('.track').forEach(li => longPress(li, () => { const t = shown[+li.dataset.i]; openTags(t.id, t.title, () => { UI.project(pid, true); UI.starBtn(); }); }));
+    $$('.track').forEach(li => longPress(li, () => { const t = shown[+li.dataset.i]; openItem({ kind: 'track', id: t.id, title: t.title, track: t }); }));
+    $('#btn-add').hidden = DEMO;
+    $('#btn-add').onclick = () => { if (needsDrive()) return; addTo = p; $('#pick-audio').value = ''; $('#pick-audio').click(); };
     $$('.track').forEach(li => li.onclick = e => {
       if (e.target.closest('.handle') || wasHeld(li)) return;
       const i = +li.dataset.i;
@@ -693,8 +867,10 @@ const UI = {
   },
   reconnect() {
     const n = $('#notice'); n.hidden = false;
-    n.innerHTML = 'Drive session expired — saved songs still play. <button class="txt" id="btn-reauth"><b>reconnect</b></button>';
-    $('#btn-reauth').onclick = () => Auth.begin(true);
+    const t = store.get('auth', null), upgrade = t && !(t.scope || '').split(' ').includes(SCOPE);
+    n.innerHTML = (upgrade ? 'musleta needs one re-sign-in to organize your Drive (move, rename, covers, uploads).' : 'Drive session expired — saved songs still play.') +
+      ' <button class="txt" id="btn-reauth"><b>' + (upgrade ? 'sign in' : 'reconnect') + '</b></button>';
+    $('#btn-reauth').onclick = () => Auth.begin(false);
   },
   openFull() { openSheet('#full'); requestAnimationFrame(drawWave); },
   allState() {
@@ -747,7 +923,7 @@ function draggable(sheetSel, handles) {
 draggable('#full', [$('#full-grab'), $('#full-art')]);
 draggable('#settings', [$('#settings-grab')]);
 draggable('#tagsheet', [$('#tag-grab')]);
-$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeSheet('#tagsheet'); return; } closeSheet('#full'); closeSheet('#settings'); };
+$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeItem(); return; } closeSheet('#full'); closeSheet('#settings'); };
 $('#full-star').onclick = () => { const t = Player.current(); if (!t) return; Tags.set(t.id, { star: !Tags.of(t.id).star }); UI.starBtn();
   if (openPid) UI.project(openPid, true); };
 
@@ -768,6 +944,7 @@ $$('#speed-chips button').forEach(b => b.onclick = () => { Player.rate = +b.data
 $('#btn-back').onclick = () => history.state?.p ? history.back() : UI.closeProject();
 window.addEventListener('popstate', () => { if (openPid) UI.closeProject(); });
 $('#btn-refresh').onclick = () => refresh(true);
+$('#btn-new').onclick = () => { if (needsDrive()) return; if (!lib) return toast('connect Drive first'); openItem({ kind: 'new', id: null, title: 'new project', mode: 'newproject' }); };
 $('#btn-settings').onclick = async () => {
   $('#set-root').value = store.get('root', '') || CFG.ROOT_FOLDER;
   $$('.seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === store.get('sort', 'recent')));

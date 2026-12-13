@@ -20,6 +20,7 @@
     <header class="bar">
       <h1 class="logo" id="logo">musleta</h1>
       <div class="bar-actions">
+        <button class="txt" id="btn-new">new</button>
         <button class="txt" id="btn-refresh">refresh</button>
         <button class="txt" id="btn-settings">settings</button>
       </div>
@@ -44,6 +45,7 @@
           <button class="pill" id="btn-play-all">play</button>
           <button class="pill ghost" id="btn-shuffle-all">shuffle</button>
           <button class="txt sortbtn" id="btn-sort"></button>
+          <button class="txt sortbtn" id="btn-add">+ add songs</button>
         </div>
       </div>
     </div>
@@ -110,13 +112,14 @@
 <div id="tagsheet" class="sheet small" aria-hidden="true">
   <div class="grab" id="tag-grab"><i></i></div>
   <h3 id="tag-name"></h3>
-  <button class="field star-row" id="tag-star"></button>
-  <div class="field"><span class="dim">color</span><div class="swatches" id="tag-colors"></div></div>
+  <div id="item-body"></div>
 </div>
 
 <div id="scrim" class="scrim"></div>
 <div id="toast" class="toast"></div>
 <audio id="audio" preload="auto" playsinline></audio>
+<input type="file" id="pick-audio" accept="audio/*,.mp3,.m4a,.aac,.wav,.aif,.aiff,.flac,.ogg,.opus" multiple hidden>
+<input type="file" id="pick-cover" accept="image/*" hidden>
 
 <script src="config.js"></script>
 <script src="app.js"></script>

@@ -155,6 +155,13 @@ input { font: inherit; color: inherit; }
 
 #tagsheet { z-index: 32; }
 button.field { width: 100%; text-align: left; }
+.act span:last-child { color: var(--dim); }
+.act.danger span:first-child { color: var(--mark); }
+.sheet-input { width: 100%; font-size: 17px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--fg); background: transparent; outline: none; font-weight: 300; margin-bottom: 16px; -webkit-user-select: text; user-select: text; }
+.sheet-row { display: flex; justify-content: space-between; gap: 12px; padding-top: 6px; }
+.sheet-note { font-size: 14px; line-height: 1.45; margin: 0 0 16px; }
+.movelist { max-height: 46vh; overflow-y: auto; }
+#tagsheet { max-height: 86vh; overflow-y: auto; }
 .small { padding: 0 22px calc(var(--sb) + 24px); max-height: 80vh; }
 .small h3 { margin: 4px 0 18px; font-weight: 200; font-size: 28px; }
 .field { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 50px; border-top: 1px solid var(--line); font-size: 15px; }
