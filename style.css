@@ -154,6 +154,7 @@ input { font: inherit; color: inherit; }
 .chips button.on { color: var(--bg); background: var(--fg); }
 
 #tagsheet { z-index: 32; }
+button.field { width: 100%; text-align: left; }
 .small { padding: 0 22px calc(var(--sb) + 24px); max-height: 80vh; }
 .small h3 { margin: 4px 0 18px; font-weight: 200; font-size: 28px; }
 .field { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 50px; border-top: 1px solid var(--line); font-size: 15px; }

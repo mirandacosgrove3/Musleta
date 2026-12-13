@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 6 · dec 12';
+const BUILD = 'build 7 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
@@ -413,7 +413,8 @@ async function refresh(manual = false) {
     lib = await scanDrive(); store.set('lib', lib); UI.home();
     if (openPid) { if (lib.projects.some(p => p.id === openPid)) UI.project(openPid, true); else UI.closeProject(); }
     Files.prune(lib);
-    for (const id of store.get('pinned', [])) { const p = lib.projects.find(x => x.id === id); if (p) Offline.fill(p); }
+    if (store.get('pinAll', false)) Offline.fillAll();
+    else for (const id of store.get('pinned', [])) { const p = lib.projects.find(x => x.id === id); if (p) Offline.fill(p); }
   } catch (e) {
     if (e instanceof AuthError) UI.reconnect();
     else if (e instanceof NoRootError) { lib = null; store.del('lib'); UI.home('noroot'); }
@@ -430,7 +431,32 @@ function trySilent() {
 
 /* ---------- offline pinning ---------- */
 const Offline = {
-  pinned(id) { return store.get('pinned', []).includes(id); },
+  pinned(id) { return store.get('pinAll', false) || store.get('pinned', []).includes(id); },
+  progress: null, // { done, total } while the whole library is downloading
+  async setAll(on) {
+    store.set('pinAll', on);
+    if (on) { await navigator.storage?.persist?.().catch(() => {}); this.fillAll(); }
+    UI.home(); if (openPid) UI.project(openPid, true);
+  },
+  async fillAll() {
+    if (this._running || !lib || !store.get('pinAll', false)) return; this._running = true;
+    try {
+      const all = lib.projects.flatMap(p => p.tracks), todo = [];
+      for (const t of all) if (!(await Files.cached(t))) todo.push(t);
+      if (!todo.length) return;
+      this.progress = { done: 0, total: todo.length }; UI.allState();
+      let i = 0, stop = false;
+      const worker = async () => {
+        while (!stop && i < todo.length && store.get('pinAll', false)) {
+          const t = todo[i++];
+          try { await Files.get(t); } catch (e) { if (e instanceof AuthError) { stop = true; UI.reconnect(); } }
+          this.progress.done++; UI.allState();
+        }
+      };
+      await Promise.all([worker(), worker()]); // two at a time
+      if (!stop && store.get('pinAll', false)) toast('whole library downloaded');
+    } finally { this._running = false; this.progress = null; UI.allState(); }
+  },
   async toggle(p) {
     let pins = store.get('pinned', []);
     if (pins.includes(p.id)) { pins = pins.filter(x => x !== p.id); store.set('pinned', pins); UI.pin(p); toast('removed from offline (played songs stay cached)'); return; }
@@ -671,6 +697,11 @@ const UI = {
     $('#btn-reauth').onclick = () => Auth.begin(true);
   },
   openFull() { openSheet('#full'); requestAnimationFrame(drawWave); },
+  allState() {
+    const el = $('#set-all-state'); if (!el) return;
+    const pr = Offline.progress;
+    el.textContent = pr ? `${pr.done} / ${pr.total}` : store.get('pinAll', false) ? 'on ✓' : 'off';
+  },
   starBtn() { const t = Player.current(), b = $('#full-star'); if (!t) return; const on = !!Tags.of(t.id).star;
     b.textContent = on ? '★' : '☆'; b.classList.toggle('on', on); },
 };
@@ -741,12 +772,14 @@ $('#btn-settings').onclick = async () => {
   $('#set-root').value = store.get('root', '') || CFG.ROOT_FOLDER;
   $$('.seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === store.get('sort', 'recent')));
   $('#set-account').textContent = (DEMO ? 'demo mode' : (store.get('email', '') ? 'signed in as ' + store.get('email', '') : '')) + ' · ' + BUILD;
-  $('#set-usage').textContent = '…'; openSheet('#settings');
+  $('#set-usage').textContent = '…'; UI.allState(); openSheet('#settings');
   try { const est = await navigator.storage.estimate(); $('#set-usage').textContent = (est.usage / 1e6).toFixed(0) + ' MB'; } catch { $('#set-usage').textContent = '—'; }
+  try { $('#set-persist').textContent = (await navigator.storage.persisted()) ? 'yes' : 'not granted'; } catch { $('#set-persist').textContent = 'unknown'; }
 };
 $('#set-root').addEventListener('change', e => { const v = e.target.value.trim(); if (!v) return; store.set('root', v); store.del('lib'); lib = null; closeSheet('#settings'); refresh(true); });
 $$('.seg button').forEach(b => b.onclick = () => { store.set('sort', b.dataset.sort); $$('.seg button').forEach(x => x.classList.toggle('on', x === b)); UI.home(); });
-$('#btn-clear').onclick = async () => { await Files.clear(); store.set('pinned', []); toast('downloads cleared'); $('#set-usage').textContent = '0 MB'; UI.home(); if (openPid) UI.project(openPid, true); };
+$('#set-all').onclick = () => Offline.setAll(!store.get('pinAll', false));
+$('#btn-clear').onclick = async () => { await Files.clear(); store.set('pinned', []); store.set('pinAll', false); UI.allState(); toast('downloads cleared'); $('#set-usage').textContent = '0 MB'; UI.home(); if (openPid) UI.project(openPid, true); };
 $('#btn-signout').onclick = () => { Auth.signOut(); store.del('lib'); lib = DEMO ? Demo.lib() : null; closeSheet('#settings'); UI.home(); };
 window.addEventListener('resize', drawWave);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !DEMO && lib && Auth.token() && Date.now() - (lib.scanned || 0) > 5 * 60e3) refresh(); });
