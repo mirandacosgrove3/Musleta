@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 15 · dec 13';
+const BUILD = 'build 16 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -551,6 +551,17 @@ const Player = {
       else { console.error(e); toast('couldn’t load “' + t.title + '”'); }
     }
   },
+  // queue edits: flatten the current play order into the queue itself, so edits survive shuffle on/off
+  normalize() { this.queue = this.order.map(i => this.queue[i]); this.order = this.queue.map((_, i) => i); },
+  edited() { Session.save(); this.prefetch(this.token); Queue.render(); },
+  enqueue(t, next) {
+    if (!this.current()) { this.playList([t], 0, false); return; }
+    this.normalize(); this.queue.splice(next ? this.pos + 1 : this.queue.length, 0, t); this.order = this.queue.map((_, i) => i); this.edited();
+  },
+  moveUp(from, to) { this.normalize(); this.queue.splice(to, 0, this.queue.splice(from, 1)[0]); this.order = this.queue.map((_, i) => i); this.edited(); },
+  removeAt(i) { this.normalize(); if (i <= this.pos) return; this.queue.splice(i, 1); this.order = this.queue.map((_, i) => i); this.edited(); },
+  clearUpNext() { this.normalize(); this.queue.splice(this.pos + 1); this.order = this.queue.map((_, i) => i); this.edited(); },
+  jumpTo(i) { this.normalize(); this.pos = i; this.load(true); Queue.render(); },
   upcomingKeys() { const ks = new Set(); for (let k = 0; k <= 3; k++) { const t = this.queue[this.order[this.pos + k]]; if (t) ks.add(Files.key(t)); } return ks; },
   // after a moment, quietly cache the current song (if it was streamed) and the next 3, one at a time
   async prefetch(my) {
@@ -619,6 +630,34 @@ audio.addEventListener('loadedmetadata', () => {
 });
 audio.addEventListener('timeupdate', () => { UI.time(); Session.tick(); });
 audio.addEventListener('pause', () => Session.save());
+
+/* ---------- queue sheet ---------- */
+const Queue = {
+  open() { if (!Player.current()) return; openSheet('#queuesheet'); this.render(); $('#scrim').classList.toggle('top', sheetOpen('#full')); },
+  close() { closeSheet('#queuesheet'); $('#scrim').classList.remove('top'); if (sheetOpen('#full')) $('#scrim').classList.add('on'); },
+  render() {
+    if (!sheetOpen('#queuesheet') && !this._force) return;
+    const P = Player, cur = P.current(), body = $('#queue-body'); if (!cur) { body.innerHTML = ''; return; }
+    const up = P.order.slice(P.pos + 1).map(i => P.queue[i]), pname = t => projById(t.pid)?.name || '';
+    body.innerHTML = `<div class="qnow"><div class="dim">now playing</div><div class="t">${Tags.html(cur.id)}${esc(cur.title)}</div><div class="dim">${esc(pname(cur))}</div></div>
+      <div class="qhead"><span>up next · ${up.length}${P.shuffle ? ' · shuffled' : ''}</span>${up.length ? '<button class="txt" id="q-clear">clear</button>' : ''}</div>` +
+      (up.length ? `<ol class="tracks custom qlist" id="q-list">${up.map((t, k) => `
+        <li class="track" data-i="${P.pos + 1 + k}"><span class="n">${String(k + 1).padStart(2, '0')}</span>
+        <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span><span class="dt">${esc(pname(t))}</span></span>
+        <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><button class="qx" aria-label="remove">✕</button><span class="handle" aria-label="drag">≡</span></li>`).join('')}</ol>`
+      : '<p class="qempty">nothing up next. hold a song (or use opts) → play next / add to queue.</p>');
+    $('#q-clear') && ($('#q-clear').onclick = () => P.clearUpNext());
+    const ol = $('#q-list'); if (!ol) return;
+    enableReorder(ol, (a, b) => P.moveUp(P.pos + 1 + a, P.pos + 1 + b), () => this.render());
+    $$('.track', ol).forEach(li => li.onclick = e => {
+      if (e.target.closest('.handle')) return;
+      if (e.target.closest('.qx')) { P.removeAt(+li.dataset.i); return; }
+      P.jumpTo(+li.dataset.i);
+    });
+  }
+};
+draggable('#queuesheet', [$('#queue-grab')]);
+$('#full-queue').onclick = () => Queue.open();
 
 /* ---------- remember what was playing (queue, order, spot in the song) across reopens ---------- */
 const Session = {
@@ -821,7 +860,7 @@ function renderItem() {
     body.innerHTML = `<button class="field star-row" data-a="star"><span>${t.star ? '★ starred' : '☆ star'}</span><span class="dim">${t.star ? 'tap to unstar' : ''}</span></button>
       <div class="field"><span class="dim">color</span><div class="swatches"><button data-c="" class="${t.color ? '' : 'on'}" aria-label="no color">✕</button>${
         Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${t.color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('')}</div></div>` +
-      (item.kind === 'track' ? actRow('download', Downloads.has(item.id) ? 'remove download' : (Offline.pinned(item.track.pid) ? 'downloaded (project saved offline)' : 'download to phone')) + actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
+      (item.kind === 'track' ? actRow('playnext', 'play next') + actRow('enqueue', 'add to queue') + actRow('download', Downloads.has(item.id) ? 'remove download' : (Offline.pinned(item.track.pid) ? 'downloaded (project saved offline)' : 'download to phone')) + actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
       (item.kind === 'project' && real ? actRow('rename', 'rename') + actRow('cover', item.project.cover ? 'change cover' : 'add cover') + actRow('trash', 'move project to trash', 'danger') : '');
     $$('.swatches button', body).forEach(b => b.onclick = () => { Tags.set(item.id, { color: b.dataset.c }); renderItem(); rerender(); });
   } else if (item.mode === 'rename' || item.mode === 'newproject') {
@@ -850,6 +889,7 @@ function itemAction(a) {
   if (a === 'star') { Tags.set(item.id, { star: !Tags.of(item.id).star }); renderItem(); rerender(); return; }
   if (a === 'back') { item.mode = item.kind === 'new' ? 'main' : 'main'; if (item.kind === 'new') return closeItem(); item.moveAfter = false; renderItem(); return; }
   if (a === 'download') { Downloads.toggle(item.track); renderItem(); return; }
+  if (a === 'playnext' || a === 'enqueue') { Player.enqueue(item.track, a === 'playnext'); toast(a === 'playnext' ? 'plays next' : 'added to queue'); closeItem(); return; }
   if (['rename', 'move', 'trash', 'cover', 'movenew'].includes(a) && needsDrive()) return;
   if (a === 'rename') { item.mode = 'rename'; renderItem(); }
   else if (a === 'move') { item.mode = 'move'; renderItem(); }
@@ -992,7 +1032,7 @@ const TrackSort = {
 };
 
 /* drag to reorder (custom sort) */
-function enableReorder(ol, pid, done) {
+function enableReorder(ol, onMove, done) {
   $$('.handle', ol).forEach(h => h.addEventListener('pointerdown', e => {
     e.preventDefault(); e.stopPropagation();
     const li = h.closest('.track'), rows = $$('.track', ol), start = rows.indexOf(li);
@@ -1010,7 +1050,7 @@ function enableReorder(ol, pid, done) {
     const up = () => {
       h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
       rows.forEach(r => { r.style.transform = ''; }); li.classList.remove('lifted');
-      if (target !== start) { const ids = rows.map(r => r.dataset.id); ids.splice(target, 0, ids.splice(start, 1)[0]); store.set('order:' + pid, ids); }
+      if (target !== start) onMove(start, target, rows);
       done();
     };
     h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
@@ -1082,7 +1122,7 @@ const UI = {
         <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span>${t[field] ? `<span class="dt">${field === 'created' ? 'added ' : ''}${fmtDate(t[field])}</span>` : ''}</span>
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i>${dragOk ? '<span class="handle" aria-label="drag to reorder">≡</span>' : ''}</li>`).join('');
     $('#tracks').classList.toggle('custom', dragOk);
-    if (dragOk) enableReorder($('#tracks'), pid, () => UI.project(pid, true));
+    if (dragOk) enableReorder($('#tracks'), (a, b, rows) => { const ids = rows.map(r => r.dataset.id); ids.splice(b, 0, ids.splice(a, 1)[0]); store.set('order:' + pid, ids); }, () => UI.project(pid, true));
     $$('.track').forEach(li => longPress(li, () => { const t = shown[+li.dataset.i]; openItem({ kind: 'track', id: t.id, title: t.title, track: t }); }));
     $('#btn-add').hidden = DEMO;
     $('#btn-add').onclick = () => { if (needsDrive()) return; addTo = p; $('#pick-audio').value = ''; $('#pick-audio').click(); };
@@ -1117,7 +1157,7 @@ const UI = {
     $('#mini-art').innerHTML = ''; $('#full-art').innerHTML = p?.cover ? '' : fallback;
     if (p?.cover) Covers.url(p.cover).then(u => { if (Player.current() !== t || !u) return;
       $('#mini-art').innerHTML = `<img src="${u}" alt="">`; $('#full-art').innerHTML = `<img src="${u}" alt="">`; });
-    UI.markNow(); UI.starBtn(); drawWave(); UI.time(); updateMediaSession();
+    UI.markNow(); UI.starBtn(); drawWave(); UI.time(); updateMediaSession(); Queue.render();
     if (!openPid) UI.home();
   },
   transport() {
@@ -1199,7 +1239,7 @@ function draggable(sheetSel, handles) {
 draggable('#full', [$('#full-grab'), $('#full-art')]);
 draggable('#settings', [$('#settings-grab')]);
 draggable('#tagsheet', [$('#tag-grab')]);
-$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeItem(); return; } closeSheet('#full'); closeSheet('#settings'); };
+$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeItem(); return; } if (sheetOpen('#queuesheet')) { Queue.close(); return; } closeSheet('#full'); closeSheet('#settings'); };
 $('#full-opts').onclick = () => { const t = Player.current(); if (t) openItem({ kind: 'track', id: t.id, title: t.title, track: t }); };
 $('#full-star').onclick = () => { const t = Player.current(); if (!t) return; Tags.set(t.id, { star: !Tags.of(t.id).star }); UI.starBtn();
   if (openPid) UI.project(openPid, true); };

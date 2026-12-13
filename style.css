@@ -91,6 +91,13 @@ input { font: inherit; color: inherit; }
 .full-title-row h3 { flex: 1; min-width: 0; }
 .opts-btn { font-size: 14px; color: var(--dim); padding: 8px 0 8px 6px; flex: none; }
 .scrim.top { z-index: 31; }
+#queuesheet { z-index: 32; max-height: 86vh; overflow-y: auto; }
+.qnow { padding: 4px 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.qnow .t { font-size: 16px; font-weight: 400; } .qnow .dim { font-size: 12px; }
+.qhead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--dim); padding: 12px 0 6px; }
+.qlist .track { grid-template-columns: 26px 1fr auto 30px 34px !important; }
+.qx { font-size: 15px; color: var(--dim); padding: 12px 0 12px 8px; text-align: right; }
+.qempty { font-size: 14px; line-height: 1.45; color: var(--dim); padding: 10px 0 18px; }
 .star-btn { font-size: 22px; width: 36px; height: 36px; flex: none; color: var(--dim); }
 .star-btn.on { color: var(--fg); }
 .track .dt { font-size: 11px; color: var(--dim); margin-top: 2px; }
