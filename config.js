@@ -7,6 +7,6 @@ window.CONFIG = {
   // That address must be listed (exactly, capital letters included) under the Google client's Authorized redirect URIs.
   REDIRECT_URI: '',
   // optional: a Google API key + the musleta folder shared as "anyone with the link" = songs stream straight from Google (fastest)
-  API_KEY: '',
+  API_KEY: 'AIzaSyCK6_rKtLOD7aryBQfR6SBucfsA4Dw4Wy4',
   APP_NAME: 'musleta'
 };

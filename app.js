@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 10 · dec 12';
+const BUILD = 'build 11 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
