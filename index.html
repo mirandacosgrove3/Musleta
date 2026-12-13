@@ -99,9 +99,13 @@
     <div class="seg"><button data-sort="recent">newest</button><button data-sort="oldest">oldest</button><button data-sort="az">a–z</button></div>
   </div>
   <button class="field" id="set-all"><span class="dim">keep whole library downloaded</span><span id="set-all-state">off</span></button>
-  <div class="field"><span class="dim">downloaded</span><span id="set-usage">—</span></div>
+  <div class="field"><span class="dim">auto cache</span>
+    <div class="seg" id="set-cap"><button data-cap="0">off</button><button data-cap="500000000">500 MB</button><button data-cap="1000000000">1 GB</button><button data-cap="3000000000">3 GB</button></div>
+  </div>
+  <div class="field"><span class="dim">storage used</span><span id="set-usage">—</span></div>
   <div class="field"><span class="dim">protected from iOS cleanup</span><span id="set-persist">—</span></div>
   <div class="field-row">
+    <button class="txt" id="btn-clear-cache">clear cache</button>
     <button class="txt" id="btn-clear">clear downloads</button>
     <button class="txt" id="btn-signout">sign out</button>
   </div>

@@ -1,7 +1,7 @@
 // App shell only. Audio and covers are cached by the page itself (Cache Storage);
 // Google API requests are never touched here.
 // Network-first: when online you always get the latest code; the saved copy is only for offline launches.
-const SHELL = 'shell-v14';
+const SHELL = 'shell-v15';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
@@ -48,9 +48,25 @@ async function stream(req, url) {
   return new Response(res.body, { status: res.status, headers: out });
 }
 
+/* cached songs: serve straight from Cache Storage, in the byte ranges the player asks for */
+async function local(req, url) {
+  const r = await (await caches.open(url.searchParams.get('c'))).match(url.searchParams.get('k'));
+  if (!r) return new Response('', { status: 404 });
+  const blob = await r.blob(), size = blob.size, mime = url.searchParams.get('m') || 'audio/mpeg';
+  const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
+  if (!m) return new Response(blob, { status: 200, headers: { 'Content-Type': mime, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' } });
+  let start, end;
+  if (m[1] === '') { start = Math.max(0, size - (+m[2])); end = size - 1; }
+  else { start = +m[1]; end = m[2] === '' ? size - 1 : Math.min(+m[2], size - 1); }
+  if (start >= size) return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  return new Response(blob.slice(start, end + 1), { status: 206, headers: { 'Content-Type': mime, 'Accept-Ranges': 'bytes',
+    'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) } });
+}
+
 self.addEventListener('fetch', e => {
   const req = e.request;
   const url = new URL(req.url);
+  if (url.origin === location.origin && url.pathname.includes('/__local/')) { e.respondWith(local(req, url)); return; }
   if (url.origin === location.origin && url.pathname.includes('/__stream/')) { e.respondWith(stream(req, url)); return; }
   if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.includes('/__')) return;
   e.respondWith((async () => {

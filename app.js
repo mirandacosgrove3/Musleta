@@ -5,13 +5,13 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 12 · dec 12';
+const BUILD = 'build 13 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const API = 'https://www.googleapis.com/drive/v3';
-const TRACK_CACHE = 'tracks-v1', COVER_CACHE = 'covers-v1';
+const TRACK_CACHE = 'tracks-v1', TEMP_CACHE = 'temp-v1', COVER_CACHE = 'covers-v1';
 const KEY_BASE = new URL('./__cache/', location.href).href;
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -237,6 +237,16 @@ const Files = {
     this.inflight.set(t.id, p); return p;
   },
   async put(t, blob) { if (DEMO) return; try { await (await caches.open(TRACK_CACHE)).put(this.key(t), new Response(blob, { headers: { 'Content-Type': t.mime } })); } catch (e) { console.warn('cache put', e); } },
+  // which cache holds this song: downloads, the automatic cache, or neither
+  async where(t) {
+    if (DEMO) return null;
+    try {
+      if (await (await caches.open(TRACK_CACHE)).match(this.key(t))) return TRACK_CACHE;
+      if (await (await caches.open(TEMP_CACHE)).match(this.key(t))) return TEMP_CACHE;
+    } catch {}
+    return null;
+  },
+  async blobFrom(name, t) { try { const r = await (await caches.open(name)).match(this.key(t)); return r ? r.blob() : null; } catch { return null; } },
   async cachedBlob(t) { if (DEMO) return Demo._mem?.get(t.id) || null; try { const r = await (await caches.open(TRACK_CACHE)).match(this.key(t)); return r ? r.blob() : null; } catch { return null; } },
   async drop(t) { if (DEMO) { Demo._mem?.delete(t.id); return; } try { await (await caches.open(TRACK_CACHE)).delete(this.key(t)); } catch {} },
   async _get(t, keep) {
@@ -246,8 +256,7 @@ const Files = {
       for (let i = 1; i <= 5; i++) { this.progress.set(t.id, i / 5); this.emit(t.id); await sleep(70); }
       const b = Demo.tone(t.seed); if (keep) Demo._mem.set(t.id, b); return b;
     }
-    const cache = await caches.open(TRACK_CACHE);
-    const hit = await cache.match(this.key(t));
+    const hit = (await (await caches.open(TRACK_CACHE)).match(this.key(t))) || (await (await caches.open(TEMP_CACHE)).match(this.key(t)));
     if (hit) return hit.blob();
     const res = await gapi('/files/' + t.id, { alt: 'media' }, true);
     const total = t.size || +res.headers.get('Content-Length') || 0;
@@ -447,6 +456,47 @@ const Lengths = { // fills in every song's length in the background, 3 at a time
   }
 };
 
+/* ---------- automatic cache: what you play + the next few in the queue, size-capped, oldest cleared first ---------- */
+const Temp = {
+  idx: store.get('tempIdx', {}), busy: new Set(),
+  cap() { return store.get('tempCap', 1e9); },
+  save() { store.set('tempIdx', this.idx); },
+  touch(t) { const k = Files.key(t); if (this.idx[k]) { this.idx[k].t = Date.now(); this.save(); } },
+  async add(t) {
+    if (DEMO || !this.cap() || Downloads.kept(t) || this.busy.has(t.id)) return;
+    if (await Files.where(t)) { this.touch(t); return; }
+    this.busy.add(t.id);
+    try {
+      const blob = await Files.get(t, false);
+      await (await caches.open(TEMP_CACHE)).put(Files.key(t), new Response(blob, { headers: { 'Content-Type': t.mime } }));
+      this.idx[Files.key(t)] = { t: Date.now(), s: blob.size }; this.save();
+      await this.evict();
+      if (!Wave.get(t)) setTimeout(() => Wave.compute(t, blob), 300);
+    } catch (e) { if (e instanceof AuthError) UI.reconnect(); }
+    finally { this.busy.delete(t.id); }
+  },
+  async evict() {
+    const cap = this.cap(), entries = Object.entries(this.idx); let total = entries.reduce((s, [, v]) => s + (v.s || 0), 0);
+    if (total <= cap) return;
+    const keep = Player.upcomingKeys(), c = await caches.open(TEMP_CACHE);
+    entries.sort((a, b) => a[1].t - b[1].t);
+    for (const [k, v] of entries) { if (total <= cap) break; if (keep.has(k)) continue; await c.delete(k); delete this.idx[k]; total -= v.s || 0; }
+    this.save();
+  },
+  async clear() { try { await caches.delete(TEMP_CACHE); } catch {} this.idx = {}; this.save(); },
+  async prune(lib) {
+    if (DEMO) return;
+    const keep = new Set(lib.projects.flatMap(p => p.tracks.map(t => Files.key(t))));
+    try { const c = await caches.open(TEMP_CACHE); for (const k of Object.keys(this.idx)) if (!keep.has(k)) { c.delete(k); delete this.idx[k]; } } catch {}
+    this.save();
+  }
+};
+// cached songs play straight off the phone's storage through the app's worker, starting instantly
+const Local = {
+  ready() { return !DEMO && !!navigator.serviceWorker?.controller; },
+  url(t, cache) { return new URL(`./__local/${encodeURIComponent(t.id)}?c=${cache}&k=${encodeURIComponent(Files.key(t))}&m=${encodeURIComponent(t.mime)}`, location.href).href; }
+};
+
 /* ---------- player ---------- */
 const audio = $('#audio');
 const Player = {
@@ -472,11 +522,14 @@ const Player = {
     const t = this.current(); if (!t) return;
     const my = ++this.token; this.loading = true; UI.nowPlaying(); UI.transport();
     try {
-      const saved = await Files.cachedBlob(t);
+      const where = await Files.where(t);
       if (my !== this.token) return;
-      if (saved || !Stream.ready()) {
-        // downloaded songs play from the phone; without streaming, fall back to fetching the file first
-        const blob = saved || await Files.get(t, false);
+      if (where && Local.ready() && this.noLocal !== t.id) {
+        this.streaming = false; audio.src = Local.url(t, where); Temp.touch(t);
+        if (!Wave.get(t)) Files.blobFrom(where, t).then(b => b && Wave.compute(t, b));
+      } else if (where || !Stream.ready()) {
+        // no worker available: load the saved copy (or fetch the file) into memory first
+        const blob = (where && await Files.blobFrom(where, t)) || await Files.get(t, false);
         if (my !== this.token) return;
         if (this.url) URL.revokeObjectURL(this.url);
         this.url = URL.createObjectURL(blob); this.streaming = false;
@@ -486,7 +539,7 @@ const Player = {
         this.streaming = true; Stream.sendToken();
         audio.src = Stream.url(t); // plays while it loads
       }
-      this.applyRate();
+      this.applyRate(); this.prefetch(my); // start caching what's next right away, not after playback begins
       if (autoplay) await audio.play().catch(e => { if (e.name !== 'AbortError') throw e; });
       this.loading = false;
       UI.transport();
@@ -498,7 +551,16 @@ const Player = {
       else { console.error(e); toast('couldn’t load “' + t.title + '”'); }
     }
   },
-  prefetch() {},
+  upcomingKeys() { const ks = new Set(); for (let k = 0; k <= 3; k++) { const t = this.queue[this.order[this.pos + k]]; if (t) ks.add(Files.key(t)); } return ks; },
+  // after a moment, quietly cache the current song (if it was streamed) and the next 3, one at a time
+  async prefetch(my) {
+    if (DEMO || !Temp.cap()) return;
+    await sleep(2500);
+    for (let k = 0; k <= 3; k++) {
+      if (my !== this.token) return; // you moved on; the next song starts its own run
+      const t = this.queue[this.order[this.pos + k]]; if (t) await Temp.add(t);
+    }
+  },
   // if streaming fails on this device, fetch the whole file once (not saved) and carry on from the same spot
   async fallback() {
     const t = this.current(); if (!t || !this.streaming) return;
@@ -545,7 +607,10 @@ audio.addEventListener('ended', () => { if (Player.repeat === 'one') { audio.cur
 audio.addEventListener('play', () => UI.transport());
 audio.addEventListener('playing', () => { Player.loading = false; UI.transport(); });
 audio.addEventListener('waiting', () => { if (Player.streaming) { Player.loading = true; UI.transport(); } });
-audio.addEventListener('error', () => { if (Player.streaming && (audio.src.includes('/__stream/') || audio.src.includes('key='))) Player.fallback(); });
+audio.addEventListener('error', () => {
+  if (audio.src.includes('/__local/')) { const t = Player.current(); if (t) { Player.noLocal = t.id; Player.load(true); } return; } // cache entry vanished: stream it instead
+  if (Player.streaming && (audio.src.includes('/__stream/') || audio.src.includes('key='))) Player.fallback();
+});
 audio.addEventListener('pause', () => UI.transport());
 audio.addEventListener('loadedmetadata', () => { const t = Player.current(); if (t) setDur(t, audio.duration); UI.time(); });
 audio.addEventListener('timeupdate', () => UI.time());
@@ -605,7 +670,7 @@ async function refresh(manual = false) {
   try {
     lib = await scanDrive(); store.set('lib', lib); UI.home();
     if (openPid) { if (lib.projects.some(p => p.id === openPid)) UI.project(openPid, true); else UI.closeProject(); }
-    Files.prune(lib); Lengths.want(lib.projects.flatMap(p => p.tracks));
+    Files.prune(lib); Temp.prune(lib); Lengths.want(lib.projects.flatMap(p => p.tracks));
     if (store.get('pinAll', false)) Offline.fillAll();
     else for (const id of store.get('pinned', [])) { const p = lib.projects.find(x => x.id === id); if (p) Offline.fill(p); }
   } catch (e) {
@@ -1132,12 +1197,16 @@ $('#btn-settings').onclick = async () => {
   $$('.seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === store.get('sort', 'recent')));
   $('#set-account').textContent = (DEMO ? 'demo mode' : (store.get('email', '') ? 'signed in as ' + store.get('email', '') : '')) + ' · ' + BUILD;
   $('#set-usage').textContent = '…'; UI.allState(); openSheet('#settings');
+  $$('#set-cap button').forEach(b => b.classList.toggle('on', +b.dataset.cap === Temp.cap()));
   try { const est = await navigator.storage.estimate(); $('#set-usage').textContent = (est.usage / 1e6).toFixed(0) + ' MB'; } catch { $('#set-usage').textContent = '—'; }
   try { $('#set-persist').textContent = (await navigator.storage.persisted()) ? 'yes' : 'not granted'; } catch { $('#set-persist').textContent = 'unknown'; }
 };
 $('#set-root').addEventListener('change', e => { const v = e.target.value.trim(); if (!v) return; store.set('root', v); store.del('lib'); lib = null; closeSheet('#settings'); refresh(true); });
 $$('.seg button').forEach(b => b.onclick = () => { store.set('sort', b.dataset.sort); $$('.seg button').forEach(x => x.classList.toggle('on', x === b)); UI.home(); });
 $('#set-all').onclick = () => Offline.setAll(!store.get('pinAll', false));
+$$('#set-cap button').forEach(b => b.onclick = async () => { store.set('tempCap', +b.dataset.cap); $$('#set-cap button').forEach(x => x.classList.toggle('on', x === b));
+  if (!Temp.cap()) await Temp.clear(); else await Temp.evict(); });
+$('#btn-clear-cache').onclick = async () => { await Temp.clear(); toast('cache cleared (downloads kept)'); try { const est = await navigator.storage.estimate(); $('#set-usage').textContent = (est.usage / 1e6).toFixed(0) + ' MB'; } catch {} };
 $('#btn-clear').onclick = async () => { await Files.clear(); store.set('pinned', []); store.set('pinAll', false); UI.allState(); toast('downloads cleared'); $('#set-usage').textContent = '0 MB'; UI.home(); if (openPid) UI.project(openPid, true); };
 $('#btn-signout').onclick = () => { Auth.signOut(); store.del('lib'); lib = DEMO ? Demo.lib() : null; closeSheet('#settings'); UI.home(); };
 window.addEventListener('resize', drawWave);
@@ -1153,6 +1222,7 @@ if (!DEMO) {
   if (r?.error && r.error !== 'state_mismatch') { if (r.error === 'interaction_required' || r.error === 'login_required' || r.error === 'consent_required') store.del('signed_in'); }
   if (r?.error === 'access_denied') toast('Google sign-in was cancelled');
 }
+if (location.hostname === 'localhost') window.__m = { Player, Temp, Files, store }; // local testing only
 UI.home();
 Stream.sendToken();
 navigator.serviceWorker?.ready.then(() => Stream.sendToken());
