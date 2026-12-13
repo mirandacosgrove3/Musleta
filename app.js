@@ -445,6 +445,46 @@ const Offline = {
   }
 };
 
+/* ---------- stars + colors (saved on this device) ---------- */
+const COLORS = { red: '#e1001a', orange: '#ff7a00', yellow: '#f2c400', green: '#22a559', blue: '#1f6bff', purple: '#8e44e0', gray: '#8a8a8a' };
+const Tags = {
+  all: store.get('tags', {}),
+  of(id) { return this.all[id] || {}; },
+  set(id, patch) {
+    const t = Object.assign({}, this.of(id), patch);
+    if (!t.star) delete t.star; if (!t.color) delete t.color;
+    if (Object.keys(t).length) this.all[id] = t; else delete this.all[id];
+    store.set('tags', this.all);
+  },
+  html(id) { const t = this.of(id);
+    return (t.color ? `<i class="tag-dot" style="background:${COLORS[t.color]}"></i>` : ''); },
+  star(id) { return this.of(id).star ? '<span class="star">★</span>' : ''; }
+};
+let tagTarget = null; // { id, name, after }
+function openTags(id, name, after) {
+  tagTarget = { id, after }; $('#tag-name').textContent = name; renderTagSheet(); openSheet('#tagsheet');
+}
+function renderTagSheet() {
+  const t = Tags.of(tagTarget.id);
+  $('#tag-star').innerHTML = t.star ? '<span>★ starred</span><span class="dim">tap to unstar</span>' : '<span>☆ star</span><span></span>';
+  $('#tag-colors').innerHTML = `<button data-c="" class="${t.color ? '' : 'on'}" aria-label="no color">✕</button>` +
+    Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${t.color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('');
+  $$('#tag-colors button').forEach(b => b.onclick = () => { Tags.set(tagTarget.id, { color: b.dataset.c }); renderTagSheet(); tagTarget.after(); });
+}
+$('#tag-star').onclick = () => { Tags.set(tagTarget.id, { star: !Tags.of(tagTarget.id).star }); renderTagSheet(); tagTarget.after(); };
+// hold ~half a second on a song or project to tag it
+function longPress(el, fn) {
+  let timer = null, x0 = 0, y0 = 0;
+  el.addEventListener('pointerdown', e => { if (e.target.closest('.handle')) return; x0 = e.clientX; y0 = e.clientY;
+    timer = setTimeout(() => { timer = null; el.dataset.held = '1'; navigator.vibrate?.(10); fn(); }, 480); });
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  el.addEventListener('pointermove', e => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 8) cancel(); });
+  el.addEventListener('pointerup', cancel); el.addEventListener('pointercancel', cancel);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+const wasHeld = el => { if (el.dataset.held) { delete el.dataset.held; return true; } return false; };
+const filterBy = {}; // per project, this session: 'all' | 'star' | color
+
 /* ---------- track sorting ---------- */
 const fmtDate = ms => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const TrackSort = {
@@ -453,16 +493,54 @@ const TrackSort = {
     { k: 'file-asc', label: 'file date, oldest', f: 'modified', dir: 1 },
     { k: 'added-desc', label: 'added to Drive, newest', f: 'created', dir: -1 },
     { k: 'added-asc', label: 'added to Drive, oldest', f: 'created', dir: 1 },
-    { k: 'name', label: 'name / track #', f: null, dir: 1 }
+    { k: 'name', label: 'name / track #', f: null, dir: 1 },
+    { k: 'custom', label: 'custom (drag ≡)', f: null, dir: 1 }
   ],
-  get() { const k = store.get('tsort', 'file-desc'); return this.opts.find(o => o.k === k) || this.opts[0]; },
-  field() { return this.get().f; },
-  next() { const i = this.opts.indexOf(this.get()); store.set('tsort', this.opts[(i + 1) % this.opts.length].k); },
-  apply(tracks) {
-    const o = this.get(); if (!o.f) return tracks.slice(); // already in natural file-name order
+  // each project remembers its own sort; new projects start on the last one you picked
+  get(pid) { const k = store.get('tsort:' + pid, null) || store.get('tsort', 'file-desc'); return this.opts.find(o => o.k === k) || this.opts[0]; },
+  field(pid) { return this.get(pid).f; },
+  next(pid, current) {
+    const i = this.opts.indexOf(this.get(pid)), n = this.opts[(i + 1) % this.opts.length];
+    if (n.k === 'custom' && !store.get('order:' + pid, null)) store.set('order:' + pid, current.map(t => t.id)); // start from what you see
+    store.set('tsort:' + pid, n.k); store.set('tsort', n.k);
+  },
+  apply(pid, tracks) {
+    const o = this.get(pid);
+    if (o.k === 'custom') {
+      const order = store.get('order:' + pid, []), pos = new Map(order.map((id, i) => [id, i]));
+      // songs added since you arranged it go to the end, newest file date last
+      return tracks.slice().sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 1e6 + (a.modified || 0) / 1e13) - (pos.has(b.id) ? pos.get(b.id) : 1e6 + (b.modified || 0) / 1e13));
+    }
+    if (!o.f) return tracks.slice(); // already in natural file-name order
     return tracks.slice().sort((a, b) => ((a[o.f] || 0) - (b[o.f] || 0)) * o.dir);
   }
 };
+
+/* drag to reorder (custom sort) */
+function enableReorder(ol, pid, done) {
+  $$('.handle', ol).forEach(h => h.addEventListener('pointerdown', e => {
+    e.preventDefault(); e.stopPropagation();
+    const li = h.closest('.track'), rows = $$('.track', ol), start = rows.indexOf(li);
+    const step = li.getBoundingClientRect().height, y0 = e.clientY; let target = start;
+    h.setPointerCapture(e.pointerId); li.classList.add('lifted');
+    const move = ev => {
+      const dy = ev.clientY - y0; li.style.transform = `translateY(${dy}px)`;
+      target = Math.max(0, Math.min(rows.length - 1, start + Math.round(dy / step)));
+      rows.forEach((r, i) => {
+        if (r === li) return;
+        const s = start < target && i > start && i <= target ? -step : start > target && i < start && i >= target ? step : 0;
+        r.style.transform = s ? `translateY(${s}px)` : '';
+      });
+    };
+    const up = () => {
+      h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
+      rows.forEach(r => { r.style.transform = ''; }); li.classList.remove('lifted');
+      if (target !== start) { const ids = rows.map(r => r.dataset.id); ids.splice(target, 0, ids.splice(start, 1)[0]); store.set('order:' + pid, ids); }
+      done();
+    };
+    h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+  }));
+}
 
 /* ---------- ui ---------- */
 const UI = {
@@ -490,12 +568,13 @@ const UI = {
     grid.innerHTML = sortedProjects().map(p => `
       <button class="card" data-pid="${esc(p.id)}">
         <div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>
-        <div class="card-name">${esc(p.name)}</div>
+        <div class="card-name">${Tags.html(p.id)}${esc(p.name)}${Tags.star(p.id)}</div>
         <div class="card-sub">${cur && cur.pid === p.id ? '<i class="playing-dot"></i>' : ''}${p.tracks.length} ${p.tracks.length === 1 ? 'song' : 'songs'}${Offline.pinned(p.id) ? ' · offline' : ''}</div>
       </button>`).join('');
     $$('.card', grid).forEach(el => {
       const p = lib.projects.find(x => x.id === el.dataset.pid);
-      el.onclick = () => UI.project(p.id);
+      el.onclick = () => { if (wasHeld(el)) return; UI.project(p.id); };
+      longPress(el, () => openTags(p.id, p.name, () => UI.home()));
       if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', el); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
     });
   },
@@ -505,25 +584,39 @@ const UI = {
     if (!silent && location.hash !== '#p') history.pushState({ p: pid }, '', '#p');
     $('#proj-name').textContent = p.name;
     const total = p.tracks.reduce((s, t) => s + (durOf(t) || 0), 0);
-    $('#proj-sub').textContent = p.tracks.length + (p.tracks.length === 1 ? ' song' : ' songs') + (total ? ' · ' + Math.round(total / 60) + ' min' : '');
+    $('#proj-sub').textContent = p.tracks.length + (p.tracks.length === 1 ? ' song' : ' songs') + (total >= 60 ? ' · ' + Math.round(total / 60) + ' min' : '');
     const pc = $('#proj-cover');
     pc.innerHTML = `<div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>`;
     if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', pc); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
-    const cur = Player.current(), sort = TrackSort.get(), list = TrackSort.apply(p.tracks), field = TrackSort.field();
+    const cur = Player.current(), sort = TrackSort.get(pid), list = TrackSort.apply(pid, p.tracks), field = TrackSort.field(pid);
+    const custom = sort.k === 'custom';
+    const used = new Set(p.tracks.map(t => Tags.of(t.id).color).filter(Boolean)), anyStar = p.tracks.some(t => Tags.of(t.id).star);
+    let f = filterBy[pid] || 'all';
+    if ((f === 'star' && !anyStar) || (f !== 'all' && f !== 'star' && !used.has(f))) f = filterBy[pid] = 'all';
+    const fl = $('#filters'); fl.hidden = !anyStar && !used.size;
+    fl.innerHTML = `<button data-f="all" class="${f === 'all' ? 'on' : ''}">all</button>` + (anyStar ? `<button data-f="star" class="${f === 'star' ? 'on' : ''}">★</button>` : '') +
+      Object.keys(COLORS).filter(c => used.has(c)).map(c => `<button data-f="${c}" class="${f === c ? 'on' : ''}" aria-label="${c}"><i class="tag-dot" style="background:${COLORS[c]}"></i></button>`).join('');
+    $$('button', fl).forEach(b => b.onclick = () => { filterBy[pid] = b.dataset.f; UI.project(pid, true); });
+    const shown = f === 'all' ? list : list.filter(t => f === 'star' ? Tags.of(t.id).star : Tags.of(t.id).color === f);
+    const dragOk = custom && f === 'all';
     $('#btn-sort').textContent = 'sort: ' + sort.label;
-    $('#btn-sort').onclick = () => { TrackSort.next(); UI.project(pid, true); };
-    $('#tracks').innerHTML = list.map((t, i) => `
+    $('#btn-sort').onclick = () => { TrackSort.next(pid, list); UI.project(pid, true); };
+    $('#tracks').innerHTML = shown.map((t, i) => `
       <li class="track${cur && cur.id === t.id ? ' now' : ''}" data-id="${esc(t.id)}" data-i="${i}">
         <span class="n">${String(i + 1).padStart(2, '0')}</span>
-        <span class="tt"><span class="t">${esc(t.title)}</span>${field && t[field] ? `<span class="dt">${fmtDate(t[field])}</span>` : ''}</span>
-        <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i></li>`).join('');
-    $$('.track').forEach(li => li.onclick = () => {
+        <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span>${field && t[field] ? `<span class="dt">${fmtDate(t[field])}</span>` : ''}</span>
+        <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i>${dragOk ? '<span class="handle" aria-label="drag to reorder">≡</span>' : ''}</li>`).join('');
+    $('#tracks').classList.toggle('custom', dragOk);
+    if (dragOk) enableReorder($('#tracks'), pid, () => UI.project(pid, true));
+    $$('.track').forEach(li => longPress(li, () => { const t = shown[+li.dataset.i]; openTags(t.id, t.title, () => { UI.project(pid, true); UI.starBtn(); }); }));
+    $$('.track').forEach(li => li.onclick = e => {
+      if (e.target.closest('.handle') || wasHeld(li)) return;
       const i = +li.dataset.i;
-      if (Player.current()?.id === list[i].id) { UI.openFull(); return; }
-      Player.playList(list, i, false); UI.markNow();
+      if (Player.current()?.id === shown[i].id) { UI.openFull(); return; }
+      Player.playList(shown, i, false); UI.markNow();
     });
-    $('#btn-play-all').onclick = () => { Player.playList(list, 0, false); UI.markNow(); };
-    $('#btn-shuffle-all').onclick = () => { Player.playList(list, -1, true); UI.markNow(); };
+    $('#btn-play-all').onclick = () => { if (shown.length) { Player.playList(shown, 0, false); UI.markNow(); } };
+    $('#btn-shuffle-all').onclick = () => { if (shown.length) { Player.playList(shown, -1, true); UI.markNow(); } };
     $('#btn-pin').onclick = () => Offline.toggle(p);
     UI.pin(p); p.tracks.forEach(t => UI.trackState(t.id));
     $('#project').classList.remove('off'); $('#home').classList.add('under');
@@ -547,7 +640,7 @@ const UI = {
     $('#mini-art').innerHTML = ''; $('#full-art').innerHTML = p?.cover ? '' : fallback;
     if (p?.cover) Covers.url(p.cover).then(u => { if (Player.current() !== t || !u) return;
       $('#mini-art').innerHTML = `<img src="${u}" alt="">`; $('#full-art').innerHTML = `<img src="${u}" alt="">`; });
-    UI.markNow(); drawWave(); UI.time(); updateMediaSession();
+    UI.markNow(); UI.starBtn(); drawWave(); UI.time(); updateMediaSession();
     if (!openPid) UI.home();
   },
   transport() {
@@ -577,6 +670,8 @@ const UI = {
     $('#btn-reauth').onclick = () => Auth.begin(true);
   },
   openFull() { openSheet('#full'); requestAnimationFrame(drawWave); },
+  starBtn() { const t = Player.current(), b = $('#full-star'); if (!t) return; const on = !!Tags.of(t.id).star;
+    b.textContent = on ? '★' : '☆'; b.classList.toggle('on', on); },
 };
 Files.listeners.add(id => UI.trackState(id));
 
@@ -619,7 +714,10 @@ function draggable(sheetSel, handles) {
 }
 draggable('#full', [$('#full-grab'), $('#full-art')]);
 draggable('#settings', [$('#settings-grab')]);
-$('#scrim').onclick = () => { closeSheet('#full'); closeSheet('#settings'); };
+draggable('#tagsheet', [$('#tag-grab')]);
+$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeSheet('#tagsheet'); return; } closeSheet('#full'); closeSheet('#settings'); };
+$('#full-star').onclick = () => { const t = Player.current(); if (!t) return; Tags.set(t.id, { star: !Tags.of(t.id).star }); UI.starBtn();
+  if (openPid) UI.project(openPid, true); };
 
 /* ---------- wiring ---------- */
 $('#mini-open').onclick = e => { if (e.target.closest('button')) return; UI.openFull(); };

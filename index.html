@@ -47,6 +47,7 @@
         </div>
       </div>
     </div>
+    <div id="filters" class="filters" hidden></div>
     <ol id="tracks" class="tracks"></ol>
   </section>
 </div>
@@ -67,7 +68,7 @@
   <div class="grab" id="full-grab"><i></i></div>
   <div class="full-art" id="full-art"></div>
   <div class="full-text">
-    <h3 id="full-title"></h3>
+    <div class="full-title-row"><h3 id="full-title"></h3><button class="star-btn" id="full-star" aria-label="star"></button></div>
     <p id="full-proj" class="dim"></p>
   </div>
   <div class="wave-wrap">
@@ -101,6 +102,14 @@
     <button class="txt" id="btn-signout">sign out</button>
   </div>
   <p class="dim tiny" id="set-account"></p>
+</div>
+
+<!-- star / color -->
+<div id="tagsheet" class="sheet small" aria-hidden="true">
+  <div class="grab" id="tag-grab"><i></i></div>
+  <h3 id="tag-name"></h3>
+  <button class="field star-row" id="tag-star"></button>
+  <div class="field"><span class="dim">color</span><div class="swatches" id="tag-colors"></div></div>
 </div>
 
 <div id="scrim" class="scrim"></div>
