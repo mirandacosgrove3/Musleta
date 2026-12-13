@@ -22,7 +22,7 @@ input { font: inherit; color: inherit; }
 
 /* views */
 #app { position: fixed; inset: 0; overflow: hidden; }
-.view { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior-y: contain;
+.view { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; touch-action: pan-y;
   padding: 0 18px calc(var(--sb) + 110px); background: var(--bg); }
 /* pages slide only while moving; at rest nothing is transformed and the hidden page is truly hidden
    (moved scroll areas are what made pages go blank on iPhone) */
@@ -118,7 +118,10 @@ input { font: inherit; color: inherit; }
   padding: 10px 12px 10px 16px; background: var(--sheet); border: 1px solid var(--line); box-shadow: 0 10px 40px rgba(0,0,0,.18); }
 .selbar #sel-count { flex: 1; font-size: 14px; }
 body.selecting .mini { display: none; }
-.qpanel { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-top: 4px; }
+.qpanel { display: none; flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; margin-top: 4px; }
+.qlist { width: 100%; max-width: 100%; overflow: hidden; }
+.qlist .track.tagrow { margin: 0; padding: 0 6px; }
+.qlist .tt, .qlist .t { min-width: 0; }
 .full.show-queue .full-art { display: none; }
 .full.show-queue .qpanel { display: block; }
 .full.show-queue .speed { margin-top: 0; padding-top: 12px; }
