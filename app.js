@@ -5,6 +5,7 @@
 (() => {
 'use strict';
 
+const BUILD = 'build 6 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
@@ -739,7 +740,7 @@ $('#btn-refresh').onclick = () => refresh(true);
 $('#btn-settings').onclick = async () => {
   $('#set-root').value = store.get('root', '') || CFG.ROOT_FOLDER;
   $$('.seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === store.get('sort', 'recent')));
-  $('#set-account').textContent = DEMO ? 'demo mode' : (store.get('email', '') ? 'signed in as ' + store.get('email', '') : '');
+  $('#set-account').textContent = (DEMO ? 'demo mode' : (store.get('email', '') ? 'signed in as ' + store.get('email', '') : '')) + ' · ' + BUILD;
   $('#set-usage').textContent = '…'; openSheet('#settings');
   try { const est = await navigator.storage.estimate(); $('#set-usage').textContent = (est.usage / 1e6).toFixed(0) + ' MB'; } catch { $('#set-usage').textContent = '—'; }
 };
