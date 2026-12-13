@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 14 · dec 13';
+const BUILD = 'build 15 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -514,7 +514,7 @@ const Player = {
   },
   playList(tracks, startIdx = 0, shuffle = null) {
     if (shuffle != null) { this.shuffle = shuffle; store.set('shuffle', shuffle); }
-    this.queue = tracks.slice();
+    this.queue = tracks.slice(); this.resume = null;
     this.buildOrder(shuffle && startIdx === -1 ? null : Math.max(0, startIdx));
     this.load(true);
   },
@@ -612,8 +612,37 @@ audio.addEventListener('error', () => {
   if (Player.streaming && (audio.src.includes('/__stream/') || audio.src.includes('key='))) Player.fallback();
 });
 audio.addEventListener('pause', () => UI.transport());
-audio.addEventListener('loadedmetadata', () => { const t = Player.current(); if (t) setDur(t, audio.duration); UI.time(); });
-audio.addEventListener('timeupdate', () => UI.time());
+audio.addEventListener('loadedmetadata', () => {
+  const t = Player.current(); if (t) setDur(t, audio.duration);
+  if (t && Player.resume?.id === t.id) { audio.currentTime = Math.min(Player.resume.at, (audio.duration || 1e9) - 1); Player.resume = null; }
+  UI.time();
+});
+audio.addEventListener('timeupdate', () => { UI.time(); Session.tick(); });
+audio.addEventListener('pause', () => Session.save());
+
+/* ---------- remember what was playing (queue, order, spot in the song) across reopens ---------- */
+const Session = {
+  last: 0,
+  tick() { const now = Date.now(); if (now - this.last > 3000) { this.last = now; this.save(); } },
+  save() {
+    const t = Player.current(); if (!t) return;
+    store.set('session', { q: Player.queue.map(x => x.id), o: Player.order, pos: Player.pos,
+      at: Player.resume?.id === t.id ? Player.resume.at : (audio.currentTime || 0) });
+  },
+  restore() {
+    const s = store.get('session', null); if (!s || !lib || Player.current()) return;
+    const byId = new Map(lib.projects.flatMap(p => p.tracks).map(t => [t.id, t]));
+    const old = s.q.map(id => byId.get(id)), cur = old[s.o[s.pos]]; if (!cur) return; // song gone from Drive
+    const kept = old.map((t, i) => t ? i : -1).filter(i => i >= 0), remap = new Map(kept.map((o, n) => [o, n]));
+    Player.queue = kept.map(i => old[i]);
+    Player.order = s.o.filter(i => remap.has(i)).map(i => remap.get(i));
+    Player.pos = Player.order.indexOf(remap.get(s.o[s.pos]));
+    Player.resume = { id: cur.id, at: s.at || 0 };
+    Player.load(false); // paused, ready: tap play to continue
+  }
+};
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Session.save(); });
+window.addEventListener('pagehide', () => Session.save());
 audio.addEventListener('ratechange', () => { if (audio.playbackRate !== Player.rate && audio.src) audio.playbackRate = Player.rate; });
 
 // iOS only allows play() inside a tap. Playing silence on the first tap marks this <audio> as
@@ -1226,6 +1255,7 @@ if (!DEMO) {
 if (location.hostname === 'localhost') window.__m = { Player, Temp, Files, store }; // local testing only
 UI.home();
 Stream.sendToken();
+Session.restore();
 navigator.serviceWorker?.ready.then(() => Stream.sendToken());
 refresh();
 })();
