@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 8 · dec 12';
+const BUILD = 'build 9 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -230,17 +230,21 @@ const Files = {
   key(t) { return KEY_BASE + 't/' + t.id + '/' + encodeURIComponent(t.ver); },
   emit(id) { this.listeners.forEach(fn => fn(id)); },
   async cached(t) { if (DEMO) return Demo._mem?.has(t.id) || false; try { return !!(await (await caches.open(TRACK_CACHE)).match(this.key(t))); } catch { return false; } },
-  get(t) {
-    if (this.inflight.has(t.id)) return this.inflight.get(t.id);
-    const p = this._get(t).finally(() => { this.inflight.delete(t.id); this.progress.delete(t.id); this.emit(t.id); });
+  // keep=true saves it on the phone (a download you chose); keep=false is a one-off fetch held only in memory
+  get(t, keep = false) {
+    if (this.inflight.has(t.id)) { const p = this.inflight.get(t.id); return keep ? p.then(b => this.put(t, b).then(() => b)) : p; }
+    const p = this._get(t, keep).finally(() => { this.inflight.delete(t.id); this.progress.delete(t.id); this.emit(t.id); });
     this.inflight.set(t.id, p); return p;
   },
-  async _get(t) {
+  async put(t, blob) { if (DEMO) return; try { await (await caches.open(TRACK_CACHE)).put(this.key(t), new Response(blob, { headers: { 'Content-Type': t.mime } })); } catch (e) { console.warn('cache put', e); } },
+  async cachedBlob(t) { if (DEMO) return Demo._mem?.get(t.id) || null; try { const r = await (await caches.open(TRACK_CACHE)).match(this.key(t)); return r ? r.blob() : null; } catch { return null; } },
+  async drop(t) { if (DEMO) { Demo._mem?.delete(t.id); return; } try { await (await caches.open(TRACK_CACHE)).delete(this.key(t)); } catch {} },
+  async _get(t, keep) {
     if (DEMO) {
       Demo._mem = Demo._mem || new Map();
       if (Demo._mem.has(t.id)) return Demo._mem.get(t.id);
       for (let i = 1; i <= 5; i++) { this.progress.set(t.id, i / 5); this.emit(t.id); await sleep(70); }
-      const b = Demo.tone(t.seed); Demo._mem.set(t.id, b); return b;
+      const b = Demo.tone(t.seed); if (keep) Demo._mem.set(t.id, b); return b;
     }
     const cache = await caches.open(TRACK_CACHE);
     const hit = await cache.match(this.key(t));
@@ -257,15 +261,16 @@ const Files = {
       }
       blob = new Blob(chunks, { type: t.mime });
     } else blob = new Blob([await res.arrayBuffer()], { type: t.mime });
-    try { await cache.put(this.key(t), new Response(blob, { headers: { 'Content-Type': t.mime } })); } catch (e) { console.warn('cache put', e); }
+    if (keep) await this.put(t, blob);
     return blob;
   },
   async prune(lib) {
     if (DEMO) return;
-    const keep = new Set(lib.projects.flatMap(p => p.tracks.map(t => this.key(t))));
+    // only songs you chose to download (or saved projects) stay on the phone
+    const keep = new Set(lib.projects.flatMap(p => p.tracks.filter(t => Downloads.kept(t)).map(t => this.key(t))));
     try { const c = await caches.open(TRACK_CACHE); for (const r of await c.keys()) if (!keep.has(r.url)) c.delete(r); } catch {}
   },
-  async clear() { await caches.delete(TRACK_CACHE); await caches.delete(COVER_CACHE); Covers.urls.clear(); Demo._mem?.clear(); }
+  async clear() { store.set('dl', []); await caches.delete(TRACK_CACHE); await caches.delete(COVER_CACHE); Covers.urls.clear(); Demo._mem?.clear(); }
 };
 
 const Covers = {
@@ -348,15 +353,24 @@ const Player = {
     const t = this.current(); if (!t) return;
     const my = ++this.token; this.loading = true; UI.nowPlaying(); UI.transport();
     try {
-      const blob = await Files.get(t);
+      const saved = await Files.cachedBlob(t);
       if (my !== this.token) return;
-      if (this.url) URL.revokeObjectURL(this.url);
-      this.url = URL.createObjectURL(blob);
-      audio.src = this.url; this.applyRate();
-      this.loading = false;
+      if (saved || !Stream.ready()) {
+        // downloaded songs play from the phone; without streaming, fall back to fetching the file first
+        const blob = saved || await Files.get(t, false);
+        if (my !== this.token) return;
+        if (this.url) URL.revokeObjectURL(this.url);
+        this.url = URL.createObjectURL(blob); this.streaming = false;
+        audio.src = this.url;
+        setTimeout(() => Wave.compute(t, blob), 400);
+      } else {
+        this.streaming = true; Stream.sendToken();
+        audio.src = Stream.url(t); // plays while it loads
+      }
+      this.applyRate();
       if (autoplay) await audio.play().catch(e => { if (e.name !== 'AbortError') throw e; });
-      UI.transport(); this.prefetch();
-      setTimeout(() => Wave.compute(t, blob), 400);
+      this.loading = false;
+      UI.transport();
     } catch (e) {
       if (my !== this.token) return;
       this.loading = false; UI.transport();
@@ -365,8 +379,18 @@ const Player = {
       else { console.error(e); toast('couldn’t load “' + t.title + '”'); }
     }
   },
-  prefetch() { // grab the next two so skipping and auto-advance never wait
-    for (let k = 1; k <= 2; k++) { const t = this.queue[this.order[this.pos + k]]; if (t) Files.get(t).catch(() => {}); }
+  prefetch() {},
+  // if streaming fails on this device, fetch the whole file once (not saved) and carry on from the same spot
+  async fallback() {
+    const t = this.current(); if (!t || !this.streaming) return;
+    this.streaming = false; store.set('noStream', true); const at = audio.currentTime || 0, my = ++this.token;
+    this.loading = true; UI.transport();
+    try {
+      const blob = await Files.get(t, false); if (my !== this.token) return;
+      if (this.url) URL.revokeObjectURL(this.url); this.url = URL.createObjectURL(blob);
+      audio.src = this.url; this.applyRate(); audio.currentTime = at; await audio.play().catch(() => {});
+    } catch (e) { if (e instanceof AuthError) UI.reconnect(); else toast('couldn’t load “' + t.title + '”'); }
+    this.loading = false; UI.transport();
   },
   toggle() { if (!this.current()) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); },
   next(auto = false) {
@@ -398,6 +422,9 @@ const Player = {
 
 audio.addEventListener('ended', () => { if (Player.repeat === 'one') { audio.currentTime = 0; audio.play(); } else Player.next(true); });
 audio.addEventListener('play', () => UI.transport());
+audio.addEventListener('playing', () => { Player.loading = false; UI.transport(); });
+audio.addEventListener('waiting', () => { if (Player.streaming) { Player.loading = true; UI.transport(); } });
+audio.addEventListener('error', () => { if (Player.streaming && audio.src.includes('/__stream/')) Player.fallback(); });
 audio.addEventListener('pause', () => UI.transport());
 audio.addEventListener('loadedmetadata', () => { const t = Player.current(); if (t) setDur(t, audio.duration); UI.time(); });
 audio.addEventListener('timeupdate', () => UI.time());
@@ -474,6 +501,34 @@ function trySilent() {
   store.set('silent_at', Date.now()); Auth.begin(true);
 }
 
+/* ---------- streaming through the service worker ---------- */
+const Stream = {
+  ready() { return !DEMO && !!navigator.serviceWorker?.controller && !!Auth.token() && !store.get('noStream', false); },
+  url(t) { return new URL(`./__stream/${encodeURIComponent(t.id)}?s=${t.size || 0}&m=${encodeURIComponent(t.mime)}`, location.href).href; },
+  sendToken() { // the token goes only to this app's own background worker, never into a URL
+    const a = store.get('auth', null), tok = Auth.token(); if (!tok) return;
+    navigator.serviceWorker?.controller?.postMessage({ type: 'token', token: tok, exp: a.exp });
+  }
+};
+navigator.serviceWorker?.addEventListener('controllerchange', () => Stream.sendToken());
+
+/* ---------- per-song downloads ---------- */
+const Downloads = {
+  list() { return store.get('dl', []); },
+  has(id) { return this.list().includes(id); },
+  kept(t) { return this.has(t.id) || Offline.pinned(t.pid); },
+  async toggle(t) {
+    if (this.has(t.id)) {
+      store.set('dl', this.list().filter(x => x !== t.id));
+      if (!Offline.pinned(t.pid)) await Files.drop(t);
+      toast('removed from phone'); UI.trackState(t.id); return;
+    }
+    store.set('dl', [...this.list(), t.id]); navigator.storage?.persist?.().catch(() => {});
+    try { await Files.get(t, true); toast('downloaded “' + t.title + '”'); } catch (e) { if (e instanceof AuthError) UI.reconnect(); else toast('download failed'); }
+    UI.trackState(t.id);
+  }
+};
+
 /* ---------- offline pinning ---------- */
 const Offline = {
   pinned(id) { return store.get('pinAll', false) || store.get('pinned', []).includes(id); },
@@ -494,7 +549,7 @@ const Offline = {
       const worker = async () => {
         while (!stop && i < todo.length && store.get('pinAll', false)) {
           const t = todo[i++];
-          try { await Files.get(t); } catch (e) { if (e instanceof AuthError) { stop = true; UI.reconnect(); } }
+          try { await Files.get(t, true); } catch (e) { if (e instanceof AuthError) { stop = true; UI.reconnect(); } }
           this.progress.done++; UI.allState();
         }
       };
@@ -511,7 +566,7 @@ const Offline = {
     for (const t of p.tracks) {
       if (!this.pinned(p.id)) return;
       if (await Files.cached(t)) continue;
-      try { await Files.get(t); } catch (e) { if (e instanceof AuthError) { UI.reconnect(); return; } }
+      try { await Files.get(t, true); } catch (e) { if (e instanceof AuthError) { UI.reconnect(); return; } }
     }
     if (openPid === p.id) UI.pin(p);
   }
@@ -546,7 +601,7 @@ function renderItem() {
     body.innerHTML = `<button class="field star-row" data-a="star"><span>${t.star ? '★ starred' : '☆ star'}</span><span class="dim">${t.star ? 'tap to unstar' : ''}</span></button>
       <div class="field"><span class="dim">color</span><div class="swatches"><button data-c="" class="${t.color ? '' : 'on'}" aria-label="no color">✕</button>${
         Object.entries(COLORS).map(([k, v]) => `<button data-c="${k}" class="${t.color === k ? 'on' : ''}" style="background:${v}" aria-label="${k}"></button>`).join('')}</div></div>` +
-      (item.kind === 'track' ? actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
+      (item.kind === 'track' ? actRow('download', Downloads.has(item.id) ? 'remove download' : (Offline.pinned(item.track.pid) ? 'downloaded (project saved offline)' : 'download to phone')) + actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
       (item.kind === 'project' && real ? actRow('rename', 'rename') + actRow('cover', item.project.cover ? 'change cover' : 'add cover') + actRow('trash', 'move project to trash', 'danger') : '');
     $$('.swatches button', body).forEach(b => b.onclick = () => { Tags.set(item.id, { color: b.dataset.c }); renderItem(); rerender(); });
   } else if (item.mode === 'rename' || item.mode === 'newproject') {
@@ -574,6 +629,7 @@ function needsDrive() { if (DEMO) return false; if (!Auth.token()) { UI.reconnec
 function itemAction(a) {
   if (a === 'star') { Tags.set(item.id, { star: !Tags.of(item.id).star }); renderItem(); rerender(); return; }
   if (a === 'back') { item.mode = item.kind === 'new' ? 'main' : 'main'; if (item.kind === 'new') return closeItem(); item.moveAfter = false; renderItem(); return; }
+  if (a === 'download') { Downloads.toggle(item.track); renderItem(); return; }
   if (['rename', 'move', 'trash', 'cover', 'movenew'].includes(a) && needsDrive()) return;
   if (a === 'rename') { item.mode = 'rename'; renderItem(); }
   else if (a === 'move') { item.mode = 'move'; renderItem(); }
@@ -963,7 +1019,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 /* ---------- boot ---------- */
 UI.transport();
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !DEMO_PREVIEW()) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEMO_PREVIEW()) navigator.serviceWorker.register('sw.js').catch(() => {});
 function DEMO_PREVIEW() { return /claudeusercontent|claude\.ai/.test(location.hostname); }
 
 if (!DEMO) {
@@ -972,5 +1028,7 @@ if (!DEMO) {
   if (r?.error === 'access_denied') toast('Google sign-in was cancelled');
 }
 UI.home();
+Stream.sendToken();
+navigator.serviceWorker?.ready.then(() => Stream.sendToken());
 refresh();
 })();
