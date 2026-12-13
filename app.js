@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 16 · dec 13';
+const BUILD = 'build 17 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -631,16 +631,19 @@ audio.addEventListener('loadedmetadata', () => {
 audio.addEventListener('timeupdate', () => { UI.time(); Session.tick(); });
 audio.addEventListener('pause', () => Session.save());
 
-/* ---------- queue sheet ---------- */
+/* ---------- queue: swaps in for the cover art inside the full player ---------- */
 const Queue = {
-  open() { if (!Player.current()) return; openSheet('#queuesheet'); this.render(); $('#scrim').classList.toggle('top', sheetOpen('#full')); },
-  close() { closeSheet('#queuesheet'); $('#scrim').classList.remove('top'); if (sheetOpen('#full')) $('#scrim').classList.add('on'); },
+  shown() { return $('#full').classList.contains('show-queue'); },
+  toggle(on = !this.shown()) {
+    $('#full').classList.toggle('show-queue', on); $('#full-queue').classList.toggle('on', on);
+    $('#full-queue').textContent = on ? 'art' : 'queue';
+    if (on) { this.render(); $('#queue-body').scrollTop = 0; }
+  },
   render() {
-    if (!sheetOpen('#queuesheet') && !this._force) return;
+    if (!this.shown() || this.dragging) return;
     const P = Player, cur = P.current(), body = $('#queue-body'); if (!cur) { body.innerHTML = ''; return; }
     const up = P.order.slice(P.pos + 1).map(i => P.queue[i]), pname = t => projById(t.pid)?.name || '';
-    body.innerHTML = `<div class="qnow"><div class="dim">now playing</div><div class="t">${Tags.html(cur.id)}${esc(cur.title)}</div><div class="dim">${esc(pname(cur))}</div></div>
-      <div class="qhead"><span>up next · ${up.length}${P.shuffle ? ' · shuffled' : ''}</span>${up.length ? '<button class="txt" id="q-clear">clear</button>' : ''}</div>` +
+    body.innerHTML = `<div class="qhead"><span>up next · ${up.length}${P.shuffle ? ' · shuffled' : ''}</span>${up.length ? '<button class="txt" id="q-clear">clear</button>' : ''}</div>` +
       (up.length ? `<ol class="tracks custom qlist" id="q-list">${up.map((t, k) => `
         <li class="track" data-i="${P.pos + 1 + k}"><span class="n">${String(k + 1).padStart(2, '0')}</span>
         <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span><span class="dt">${esc(pname(t))}</span></span>
@@ -656,8 +659,7 @@ const Queue = {
     });
   }
 };
-draggable('#queuesheet', [$('#queue-grab')]);
-$('#full-queue').onclick = () => Queue.open();
+$('#full-queue').onclick = () => Queue.toggle();
 
 /* ---------- remember what was playing (queue, order, spot in the song) across reopens ---------- */
 const Session = {
@@ -849,8 +851,8 @@ const Tags = {
 /* ---------- hold menu: star, color, rename, move, cover, trash ---------- */
 let item = null; // { kind: 'track'|'project'|'new', id, title, track, project, mode }
 const projById = id => lib?.projects.find(p => p.id === id);
-function openItem(o) { item = Object.assign({ mode: 'main' }, o); renderItem(); openSheet('#tagsheet'); $('#scrim').classList.toggle('top', sheetOpen('#full')); }
-function closeItem() { closeSheet('#tagsheet'); item = null; $('#scrim').classList.remove('top'); if (sheetOpen('#full')) $('#scrim').classList.add('on'); }
+function openItem(o) { item = Object.assign({ mode: 'main' }, o); renderItem(); openSheet('#tagsheet'); }
+function closeItem() { closeSheet('#tagsheet'); item = null; }
 function rerender() { store.set('lib', lib); UI.home(); if (openPid) { if (projById(openPid)) UI.project(openPid, true); else UI.closeProject(); } UI.starBtn?.(); }
 const actRow = (a, label, cls = '') => `<button class="field act ${cls}" data-a="${a}"><span>${label}</span><span>›</span></button>`;
 function renderItem() {
@@ -1223,9 +1225,13 @@ canvas.addEventListener('pointerup', endScrub); canvas.addEventListener('pointer
 
 /* ---------- sheets (drag down to close) ---------- */
 const sheetOpen = s => $(s).classList.contains('open');
-function openSheet(s) { $(s).classList.add('open'); $(s).setAttribute('aria-hidden', 'false'); $('#scrim').classList.add('on'); }
+function scrimSync() {
+  const any = $$('.sheet.open').length > 0, over = sheetOpen('#full') && ($$('#tagsheet.open, #settings.open').length > 0);
+  $('#scrim').classList.toggle('on', any); $('#scrim').classList.toggle('top', over);
+}
+function openSheet(s) { $(s).classList.add('open'); $(s).setAttribute('aria-hidden', 'false'); scrimSync(); }
 function closeSheet(s) { const el = $(s); el.classList.remove('open'); el.style.transform = ''; el.setAttribute('aria-hidden', 'true');
-  if (!$$('.sheet.open').length) $('#scrim').classList.remove('on'); }
+  scrimSync(); }
 function draggable(sheetSel, handles) {
   const el = $(sheetSel); let y0 = null, dy = 0, t0 = 0;
   handles.forEach(h => {
@@ -1239,7 +1245,7 @@ function draggable(sheetSel, handles) {
 draggable('#full', [$('#full-grab'), $('#full-art')]);
 draggable('#settings', [$('#settings-grab')]);
 draggable('#tagsheet', [$('#tag-grab')]);
-$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeItem(); return; } if (sheetOpen('#queuesheet')) { Queue.close(); return; } closeSheet('#full'); closeSheet('#settings'); };
+$('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeItem(); return; } if (sheetOpen('#settings')) { closeSheet('#settings'); return; } closeSheet('#full'); closeSheet('#settings'); };
 $('#full-opts').onclick = () => { const t = Player.current(); if (t) openItem({ kind: 'track', id: t.id, title: t.title, track: t }); };
 $('#full-star').onclick = () => { const t = Player.current(); if (!t) return; Tags.set(t.id, { star: !Tags.of(t.id).star }); UI.starBtn();
   if (openPid) UI.project(openPid, true); };

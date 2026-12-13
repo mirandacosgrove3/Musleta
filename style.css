@@ -91,10 +91,12 @@ input { font: inherit; color: inherit; }
 .full-title-row h3 { flex: 1; min-width: 0; }
 .opts-btn { font-size: 14px; color: var(--dim); padding: 8px 0 8px 6px; flex: none; }
 .scrim.top { z-index: 31; }
-#queuesheet { z-index: 32; max-height: 86vh; overflow-y: auto; }
-.qnow { padding: 4px 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
-.qnow .t { font-size: 16px; font-weight: 400; } .qnow .dim { font-size: 12px; }
-.qhead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--dim); padding: 12px 0 6px; }
+.qpanel { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; margin-top: 4px; }
+.full.show-queue .full-art { display: none; }
+.full.show-queue .qpanel { display: block; }
+.opts-btn.on { color: var(--fg); font-weight: 400; }
+.full.show-queue .speed { margin-top: 0; padding-top: 12px; }
+.qhead { position: sticky; top: 0; z-index: 3; background: var(--sheet); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--dim); padding: 8px 0 8px; }
 .qlist .track { grid-template-columns: 26px 1fr auto 30px 34px !important; }
 .qx { font-size: 15px; color: var(--dim); padding: 12px 0 12px 8px; text-align: right; }
 .qempty { font-size: 14px; line-height: 1.45; color: var(--dim); padding: 10px 0 18px; }
