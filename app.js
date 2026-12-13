@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 19 · dec 13';
+const BUILD = 'build 20 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -608,7 +608,17 @@ const Player = {
     } catch (e) { if (e instanceof AuthError) UI.reconnect(); else toast('couldn’t load “' + t.title + '”'); }
     this.loading = false; UI.transport();
   },
-  toggle() { if (!this.current()) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); },
+  toggle() { if (!this.current()) return; if (audio.paused) this.play(); else this.pause(); },
+  pause() { this.want = false; clearTimeout(this._wd); audio.pause(); },
+  // play, and if iOS has jammed the audio (it can after another app interrupts), reload this song at the same spot once
+  play() {
+    this.want = true; const t = this.current(), at = audio.currentTime; audio.play().catch(() => {});
+    clearTimeout(this._wd);
+    this._wd = setTimeout(() => {
+      if (!this.want || this.current() !== t || this.loading) return;
+      if (audio.paused || (audio.readyState < 2 && audio.currentTime === at)) { this.resume = { id: t.id, at }; this.load(true); }
+    }, 4000);
+  },
   next(auto = false) {
     if (!this.queue.length) return;
     if (this.pos < this.order.length - 1) this.pos++;
@@ -638,7 +648,7 @@ const Player = {
 
 audio.addEventListener('ended', () => { if (Player.repeat === 'one') { audio.currentTime = 0; audio.play(); } else Player.next(true); });
 audio.addEventListener('play', () => UI.transport());
-audio.addEventListener('playing', () => { Player.loading = false; UI.transport(); });
+audio.addEventListener('playing', () => { Player.loading = false; Player.want = true; clearTimeout(Player._wd); UI.transport(); });
 audio.addEventListener('waiting', () => { if (Player.streaming) { Player.loading = true; UI.transport(); } });
 audio.addEventListener('error', () => {
   if (audio.src.includes('/__local/')) { const t = Player.current(); if (t) { Player.noLocal = t.id; Player.load(true); } return; } // cache entry vanished: stream it instead
@@ -704,7 +714,11 @@ const Session = {
     Player.load(false); // paused, ready: tap play to continue
   }
 };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Session.save(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { Session.save(); return; }
+  // back in the app: make the buttons and position match what the audio is really doing
+  Player.loading = Player.loading && !audio.paused; UI.transport(); UI.time(); Stream.sendToken();
+});
 window.addEventListener('pagehide', () => Session.save());
 audio.addEventListener('ratechange', () => { if (audio.playbackRate !== Player.rate && audio.src) audio.playbackRate = Player.rate; });
 
@@ -725,7 +739,7 @@ document.addEventListener('click', () => {
 /* media session (lock screen / control center / headphones) */
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession, set = (a, f) => { try { ms.setActionHandler(a, f); } catch {} };
-  set('play', () => audio.play()); set('pause', () => audio.pause());
+  set('play', () => Player.play()); set('pause', () => Player.pause());
   set('nexttrack', () => Player.next()); set('previoustrack', () => Player.prev());
   set('seekto', d => { audio.currentTime = d.seekTime; });
   set('seekbackward', null); set('seekforward', null);
