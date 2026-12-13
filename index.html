@@ -20,9 +20,9 @@
     <header class="bar">
       <h1 class="logo" id="logo">musleta</h1>
       <div class="bar-actions">
-        <button class="txt" id="btn-new">new</button>
-        <button class="txt" id="btn-refresh">refresh</button>
-        <button class="txt" id="btn-settings">settings</button>
+        <button class="icon sm" id="btn-new" data-icon="plus" aria-label="new project"></button>
+        <button class="icon sm" id="btn-refresh" data-icon="refresh" aria-label="refresh"></button>
+        <button class="icon sm" id="btn-settings" data-icon="more" aria-label="settings"></button>
       </div>
     </header>
     <div id="notice" class="notice" hidden></div>
@@ -31,10 +31,13 @@
   </section>
 
   <!-- project -->
-  <section id="project" class="view off">
+  <section id="project" class="view hidden">
     <header class="bar">
-      <button class="txt" id="btn-back">← back</button>
-      <div class="bar-actions"><button class="txt" id="btn-pin">save offline</button></div>
+      <button class="icon sm back" id="btn-back" data-icon="back" aria-label="back"></button>
+      <div class="bar-actions">
+        <button class="icon sm" id="btn-add" data-icon="upload" aria-label="add songs"></button>
+        <button class="icon sm" id="btn-pin" aria-label="save offline"></button>
+      </div>
     </header>
     <div class="proj-head">
       <div class="proj-cover" id="proj-cover"></div>
@@ -42,10 +45,9 @@
         <h2 id="proj-name"></h2>
         <p id="proj-sub" class="dim"></p>
         <div class="proj-actions">
-          <button class="pill" id="btn-play-all">play</button>
-          <button class="pill ghost" id="btn-shuffle-all">shuffle</button>
+          <button class="pill" id="btn-play-all"><i data-icon="playfill"></i>play</button>
+          <button class="pill ghost" id="btn-shuffle-all"><i data-icon="shuffle"></i>shuffle</button>
           <button class="txt sortbtn" id="btn-sort"></button>
-          <button class="txt sortbtn" id="btn-add">+ add songs</button>
         </div>
       </div>
     </div>
@@ -71,7 +73,7 @@
   <div class="full-art" id="full-art"></div>
   <div class="qpanel" id="queue-body"></div>
   <div class="full-text">
-    <div class="full-title-row"><h3 id="full-title"></h3><button class="star-btn" id="full-star" aria-label="star"></button><button class="txt opts-btn" id="full-queue">queue</button><button class="txt opts-btn" id="full-opts">opts</button></div>
+    <div class="full-title-row"><h3 id="full-title"></h3><button class="icon sm tog" id="full-star" aria-label="star"></button><button class="icon sm tog" id="full-queue" data-icon="queue" aria-label="queue"></button><button class="icon sm" id="full-opts" data-icon="more" aria-label="options"></button></div>
     <p id="full-proj" class="dim"></p>
   </div>
   <div class="wave-wrap">
@@ -79,11 +81,11 @@
     <div class="times dim"><span id="t-cur">0:00</span><span id="t-state"></span><span id="t-dur">0:00</span></div>
   </div>
   <div class="transport">
-    <button class="txt mode" id="btn-shuffle">shuffle</button>
+    <button class="icon tog mode" id="btn-shuffle" data-icon="shuffle" aria-label="shuffle"></button>
     <button class="icon big" id="btn-prev" aria-label="previous"></button>
     <button class="icon huge" id="btn-play" aria-label="play/pause"></button>
     <button class="icon big" id="btn-next" aria-label="next"></button>
-    <button class="txt mode" id="btn-repeat">repeat</button>
+    <button class="icon tog mode" id="btn-repeat" data-icon="repeat" aria-label="repeat"></button>
   </div>
   <div class="speed">
     <div class="chips" id="speed-chips"></div>

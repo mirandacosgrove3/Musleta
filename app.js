@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 18 · dec 13';
+const BUILD = 'build 19 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -40,8 +40,24 @@ const ICON = {
   pause: '<svg viewBox="0 0 24 24"><path d="M7.5 4.5v15M16.5 4.5v15"/></svg>',
   next: '<svg viewBox="0 0 24 24"><path d="M5 5.5v13l10-6.5zM19 5.5v13"/></svg>',
   prev: '<svg viewBox="0 0 24 24"><path d="M19 5.5v13L9 12zM5 5.5v13"/></svg>',
-  load: '<svg viewBox="0 0 24 24"><path class="spin" d="M12 3a9 9 0 1 0 9 9"/></svg>'
+  load: '<svg viewBox="0 0 24 24"><path class="spin" d="M12 3a9 9 0 1 0 9 9"/></svg>',
+  playfill: '<svg viewBox="0 0 24 24"><path class="fill" d="M7 4.5v15l12.5-7.5z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><circle class="fill" cx="5.5" cy="12" r="1.3"/><circle class="fill" cx="12" cy="12" r="1.3"/><circle class="fill" cx="18.5" cy="12" r="1.3"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 4.5 7.5 12l7.5 7.5"/></svg>',
+  upload: '<svg viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M5 14v5.5h14V14"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M12 4v11.5M7.5 11 12 15.5l4.5-4.5M5 14v5.5h14V14"/></svg>',
+  saved: '<svg viewBox="0 0 24 24"><path d="M5 14v5.5h14V14M8 9.5l3 3 5.5-6"/></svg>',
+  queue: '<svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9M16.5 15v5l4-2.5z"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24"><path d="M3.5 7h3.2c4.6 0 6 10 10.6 10h3.2M3.5 17h3.2c1.7 0 2.9-1.4 3.9-3.2M13.4 10.2c1-1.8 2.2-3.2 3.9-3.2h3.2M18 4.5 20.5 7 18 9.5M18 14.5l2.5 2.5-2.5 2.5"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24"><path d="M4.5 11V9.5a3 3 0 0 1 3-3h12M17 4l2.5 2.5L17 9M19.5 13v1.5a3 3 0 0 1-3 3h-12M7 20l-2.5-2.5L7 15"/></svg>',
+  repeat1: '<svg viewBox="0 0 24 24"><path d="M4.5 11V9.5a3 3 0 0 1 3-3h12M17 4l2.5 2.5L17 9M19.5 13v1.5a3 3 0 0 1-3 3h-12M7 20l-2.5-2.5L7 15M11 10.5l1.5-1v5.5"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.6L12 16.7l-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
+  starfill: '<svg viewBox="0 0 24 24"><path class="fill" d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.6L12 16.7l-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></svg>',
+  sort: '<svg viewBox="0 0 24 24"><path d="M5 7h14M7.5 12h9M10 17h4"/></svg>'
 };
+const paintIcons = (root = document) => $$('[data-icon]', root).forEach(el => { if (!el.dataset.painted) { el.innerHTML = ICON[el.dataset.icon] + (el.tagName === 'I' ? '' : ''); el.dataset.painted = 1; } });
 
 /* ---------- auth (OAuth 2.0 redirect flow, token lives ~1h) ---------- */
 const Auth = {
@@ -229,6 +245,11 @@ const Files = {
   progress: new Map(), inflight: new Map(), listeners: new Set(),
   key(t) { return KEY_BASE + 't/' + t.id + '/' + encodeURIComponent(t.ver); },
   emit(id) { this.listeners.forEach(fn => fn(id)); },
+  _keys: null,
+  keySet() { // downloaded songs, read once and reused until something changes
+    if (DEMO) return Promise.resolve(new Set([...(Demo._mem?.keys() || [])].map(id => this.key({ id, ver: '1' }))));
+    return this._keys || (this._keys = caches.open(TRACK_CACHE).then(c => c.keys()).then(ks => new Set(ks.map(r => r.url))).catch(() => new Set()));
+  },
   async cached(t) { if (DEMO) return Demo._mem?.has(t.id) || false; try { return !!(await (await caches.open(TRACK_CACHE)).match(this.key(t))); } catch { return false; } },
   // keep=true saves it on the phone (a download you chose); keep=false is a one-off fetch held only in memory
   get(t, keep = false) {
@@ -236,7 +257,7 @@ const Files = {
     const p = this._get(t, keep).finally(() => { this.inflight.delete(t.id); this.progress.delete(t.id); this.emit(t.id); });
     this.inflight.set(t.id, p); return p;
   },
-  async put(t, blob) { if (DEMO) return; try { await (await caches.open(TRACK_CACHE)).put(this.key(t), new Response(blob, { headers: { 'Content-Type': t.mime } })); } catch (e) { console.warn('cache put', e); } },
+  async put(t, blob) { this._keys = null; if (DEMO) return; try { await (await caches.open(TRACK_CACHE)).put(this.key(t), new Response(blob, { headers: { 'Content-Type': t.mime } })); } catch (e) { console.warn('cache put', e); } },
   // which cache holds this song: downloads, the automatic cache, or neither
   async where(t) {
     if (DEMO) return null;
@@ -248,7 +269,7 @@ const Files = {
   },
   async blobFrom(name, t) { try { const r = await (await caches.open(name)).match(this.key(t)); return r ? r.blob() : null; } catch { return null; } },
   async cachedBlob(t) { if (DEMO) return Demo._mem?.get(t.id) || null; try { const r = await (await caches.open(TRACK_CACHE)).match(this.key(t)); return r ? r.blob() : null; } catch { return null; } },
-  async drop(t) { if (DEMO) { Demo._mem?.delete(t.id); return; } try { await (await caches.open(TRACK_CACHE)).delete(this.key(t)); } catch {} },
+  async drop(t) { this._keys = null; if (DEMO) { Demo._mem?.delete(t.id); return; } try { await (await caches.open(TRACK_CACHE)).delete(this.key(t)); } catch {} },
   async _get(t, keep) {
     if (DEMO) {
       Demo._mem = Demo._mem || new Map();
@@ -279,7 +300,7 @@ const Files = {
     const keep = new Set(lib.projects.flatMap(p => p.tracks.filter(t => Downloads.kept(t)).map(t => this.key(t))));
     try { const c = await caches.open(TRACK_CACHE); for (const r of await c.keys()) if (!keep.has(r.url)) c.delete(r); } catch {}
   },
-  async clear() { store.set('dl', []); await caches.delete(TRACK_CACHE); await caches.delete(COVER_CACHE); Covers.urls.clear(); Demo._mem?.clear(); }
+  async clear() { this._keys = null; store.set('dl', []); await caches.delete(TRACK_CACHE); await caches.delete(COVER_CACHE); Covers.urls.clear(); Demo._mem?.clear(); }
 };
 
 const Covers = {
@@ -637,7 +658,7 @@ const Queue = {
   shown() { return $('#full').classList.contains('show-queue'); },
   toggle(on = !this.shown()) {
     $('#full').classList.toggle('show-queue', on); $('#full-queue').classList.toggle('on', on);
-    $('#full-queue').textContent = on ? 'art' : 'queue';
+    $('#full-queue').classList.toggle('on', on);
     if (on) { this.render(); $('#queue-body').scrollTop = 0; }
   },
   render() {
@@ -739,7 +760,7 @@ async function refresh(manual = false) {
   }
   if (manual) toast('refreshing…', 1200);
   try {
-    lib = await scanDrive(); store.set('lib', lib); UI.home();
+    lib = await scanDrive(); store.set('lib', lib); UI._homeSig = null; UI.home(); Session.restore();
     if (openPid) { if (lib.projects.some(p => p.id === openPid)) UI.project(openPid, true); else UI.closeProject(); }
     Files.prune(lib); Temp.prune(lib); Lengths.want(lib.projects.flatMap(p => p.tracks));
     if (store.get('pinAll', false)) Offline.fillAll();
@@ -857,7 +878,12 @@ let item = null; // { kind: 'track'|'project'|'new', id, title, track, project, 
 const projById = id => lib?.projects.find(p => p.id === id);
 function openItem(o) { item = Object.assign({ mode: 'main' }, o); renderItem(); openSheet('#tagsheet'); }
 function closeItem() { closeSheet('#tagsheet'); item = null; }
-function rerender() { store.set('lib', lib); UI.home(); if (openPid) { if (projById(openPid)) UI.project(openPid, true); else UI.closeProject(); } UI.starBtn?.(); }
+let rrPending = false;
+function rerender() { // many quick changes → one redraw on the next frame
+  if (rrPending) return; rrPending = true;
+  requestAnimationFrame(() => { rrPending = false; store.set('lib', lib); UI.home();
+    if (openPid) { if (projById(openPid)) UI.project(openPid, true); else UI.closeProject(); } UI.starBtn?.(); });
+}
 const actRow = (a, label, cls = '') => `<button class="field act ${cls}" data-a="${a}"><span>${label}</span><span>›</span></button>`;
 function renderItem() {
   const body = $('#item-body'); $('#tag-name').textContent = item.title;
@@ -1029,8 +1055,9 @@ $('#pick-cover').onchange = async e => {
 function longPress(el, fn) {
   let timer = null, x0 = 0, y0 = 0;
   el.addEventListener('pointerdown', e => { if (e.target.closest('.handle')) return; x0 = e.clientX; y0 = e.clientY;
-    timer = setTimeout(() => { timer = null; el.dataset.held = '1'; navigator.vibrate?.(10); fn(); }, 480); });
-  const cancel = () => { clearTimeout(timer); timer = null; };
+    el.classList.add('holding');
+    timer = setTimeout(() => { timer = null; el.classList.remove('holding'); el.dataset.held = '1'; navigator.vibrate?.(10); fn(); }, 480); });
+  const cancel = () => { clearTimeout(timer); timer = null; el.classList.remove('holding'); };
   el.addEventListener('pointermove', e => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 8) cancel(); });
   el.addEventListener('pointerup', cancel); el.addEventListener('pointercancel', cancel);
   el.addEventListener('contextmenu', e => e.preventDefault());
@@ -1095,6 +1122,35 @@ function enableReorder(ol, onMove, done) {
   }));
 }
 
+/* ---------- page navigation (home ⇄ project) ---------- */
+const Nav = {
+  token: 0,
+  // slide, then settle: at rest neither page is transformed and the page underneath is hidden
+  push() {
+    const pr = $('#project'), hm = $('#home'), my = ++this.token;
+    if (!pr.classList.contains('hidden') && !pr.classList.contains('right')) return;
+    pr.classList.remove('anim'); pr.classList.add('right'); pr.classList.remove('hidden');
+    void pr.offsetWidth; // start offscreen
+    pr.classList.add('anim'); hm.classList.add('anim');
+    pr.classList.remove('right'); hm.classList.add('left');
+    setTimeout(() => { if (my !== this.token) return; pr.classList.remove('anim'); hm.classList.remove('anim', 'left'); hm.classList.add('hidden'); }, 380);
+  },
+  pop() {
+    const pr = $('#project'), hm = $('#home'), my = ++this.token;
+    hm.classList.remove('anim', 'hidden'); hm.classList.add('left'); void hm.offsetWidth;
+    hm.classList.add('anim'); pr.classList.add('anim');
+    hm.classList.remove('left'); pr.classList.add('right');
+    setTimeout(() => { if (my !== this.token) return; pr.classList.remove('anim', 'right'); pr.classList.add('hidden'); hm.classList.remove('anim'); }, 380);
+  }
+};
+// swipe right from the left edge of a project to go back
+(() => {
+  const pr = $('#project'); let x0 = null, y0 = 0;
+  pr.addEventListener('touchstart', e => { const t = e.touches[0]; x0 = t.clientX < 28 ? t.clientX : null; y0 = t.clientY; }, { passive: true });
+  pr.addEventListener('touchend', e => { if (x0 == null) return; const t = e.changedTouches[0];
+    if (t.clientX - x0 > 70 && Math.abs(t.clientY - y0) < 60 && !Sel.on) $('#btn-back').click(); x0 = null; }, { passive: true });
+})();
+
 /* ---------- ui ---------- */
 const UI = {
   async home(state) {
@@ -1117,10 +1173,13 @@ const UI = {
       return;
     }
     empty.hidden = true;
-    const cur = Player.current();
-    grid.innerHTML = sortedProjects().map(p => `
+    const cur = Player.current(), list = sortedProjects();
+    const sig = JSON.stringify([list.map(p => [p.id, p.name, p.tracks.length, p.cover?.id, Tags.of(p.id), Tags.style(p.id), Offline.pinned(p.id)]), cur?.pid]);
+    if (sig === UI._homeSig && grid.children.length) return;
+    UI._homeSig = sig;
+    grid.innerHTML = list.map(p => `
       <button class="card${Tags.cls(p.id)}"${Tags.css(p.id)} data-pid="${esc(p.id)}">
-        <div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>
+        <div class="cover">${p.cover ? (Covers.urls.get(p.cover.id) ? `<img alt="" class="in" src="${Covers.urls.get(p.cover.id)}">` : '<img alt="">') : `<div class="type">${esc(p.name)}</div>`}</div>
         <div class="card-name">${Tags.html(p.id)}${esc(p.name)}${Tags.star(p.id)}</div>
         <div class="card-sub">${cur && cur.pid === p.id ? '<i class="playing-dot"></i>' : ''}${p.tracks.length} ${p.tracks.length === 1 ? 'song' : 'songs'}${Offline.pinned(p.id) ? ' · offline' : ''}</div>
       </button>`).join('');
@@ -1128,7 +1187,7 @@ const UI = {
       const p = lib.projects.find(x => x.id === el.dataset.pid);
       el.onclick = () => { if (wasHeld(el)) return; UI.project(p.id); };
       longPress(el, () => openItem({ kind: 'project', id: p.id, title: p.name, project: p }));
-      if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', el); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
+      if (p.cover && !Covers.urls.get(p.cover.id)) Covers.url(p.cover).then(u => { const img = $('img', el); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
     });
   },
   async project(pid, silent = false) {
@@ -1139,8 +1198,12 @@ const UI = {
     const total = p.tracks.reduce((s, t) => s + (durOf(t) || 0), 0);
     $('#proj-sub').textContent = p.tracks.length + (p.tracks.length === 1 ? ' song' : ' songs') + (total >= 60 ? ' · ' + Math.round(total / 60) + ' min' : '');
     const pc = $('#proj-cover');
-    pc.innerHTML = `<div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>`;
-    if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', pc); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
+    const pcKey = p.id + '|' + (p.cover?.id || '') + '|' + p.name;
+    if (pc.dataset.k !== pcKey) {
+      pc.dataset.k = pcKey; const known = p.cover && Covers.urls.get(p.cover.id);
+      pc.innerHTML = `<div class="cover">${p.cover ? (known ? `<img alt="" class="in" src="${known}">` : '<img alt="">') : `<div class="type">${esc(p.name)}</div>`}</div>`;
+      if (p.cover && !known) Covers.url(p.cover).then(u => { const img = $('img', pc); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
+    }
     const cur = Player.current(), sort = TrackSort.get(pid), list = TrackSort.apply(pid, p.tracks), field = TrackSort.field(pid) || 'modified';
     const custom = sort.k === 'custom';
     const used = new Set(p.tracks.map(t => Tags.of(t.id).color).filter(Boolean)), anyStar = p.tracks.some(t => Tags.of(t.id).star);
@@ -1153,7 +1216,7 @@ const UI = {
     const shown = f === 'all' ? list : list.filter(t => f === 'star' ? Tags.of(t.id).star : Tags.of(t.id).color === f);
     const dragOk = custom && f === 'all' && !Sel.on;
     UI._shown = shown; $('#tracks').classList.toggle('selecting', Sel.on);
-    $('#btn-sort').textContent = 'sort: ' + sort.label;
+    $('#btn-sort').innerHTML = ICON.sort + esc(sort.label);
     $('#btn-sort').onclick = () => { TrackSort.next(pid, list); UI.project(pid, true); };
     $('#tracks').innerHTML = shown.map((t, i) => `
       <li class="track${cur && cur.id === t.id ? ' now' : ''}${Tags.cls(t.id)}${Sel.on && Sel.ids.has(t.id) ? ' picked' : ''}"${Tags.css(t.id)} data-id="${esc(t.id)}" data-i="${i}">
@@ -1176,16 +1239,17 @@ const UI = {
     $('#btn-shuffle-all').onclick = () => { if (shown.length) { Player.playList(shown, -1, true); UI.markNow(); } };
     $('#btn-pin').onclick = () => Offline.toggle(p);
     UI.pin(p); p.tracks.forEach(t => UI.trackState(t.id)); Lengths.want(p.tracks);
-    $('#project').classList.remove('off'); $('#home').classList.add('under');
     if (!silent) $('#project').scrollTop = 0;
+    if (!silent || $('#project').classList.contains('hidden')) Nav.push();
   },
-  closeProject() { Sel.end(true); openPid = null; $('#project').classList.add('off'); $('#home').classList.remove('under'); UI.home(); },
-  pin(p) { $('#btn-pin').textContent = Offline.pinned(p.id) ? 'saved offline ✓' : 'save offline'; },
+  closeProject() { Sel.end(true); openPid = null; Nav.pop(); UI.home(); },
+  pin(p) { const on = Offline.pinned(p.id), b = $('#btn-pin'); b.innerHTML = on ? ICON.saved : ICON.download; b.classList.toggle('tog', true); b.classList.toggle('on', on);
+    b.setAttribute('aria-label', on ? 'saved offline' : 'save offline'); },
   async trackState(id) {
     const li = $(`.track[data-id="${CSS.escape(id)}"]`); if (!li) return;
     const dot = $('.state', li), p = lib?.projects.find(x => x.id === openPid), t = p?.tracks.find(x => x.id === id); if (!t) return;
     if (Files.progress.has(id)) { dot.className = 'state loading'; dot.style.setProperty('--p', Math.round(Files.progress.get(id) * 100) + '%'); return; }
-    dot.className = 'state' + ((await Files.cached(t)) ? ' cached' : '');
+    dot.className = 'state' + ((await Files.keySet()).has(Files.key(t)) ? ' cached' : '');
   },
   markNow() { const cur = Player.current(); $$('.track').forEach(li => li.classList.toggle('now', !!cur && li.dataset.id === cur.id)); },
   async nowPlaying() {
@@ -1194,18 +1258,22 @@ const UI = {
     $('#mini-title').textContent = t.title; $('#mini-proj').textContent = p?.name || '';
     $('#full-title').textContent = t.title; $('#full-proj').textContent = p?.name || '';
     const fallback = `<div class="type">${esc(p?.name || '')}</div>`;
-    $('#mini-art').innerHTML = ''; $('#full-art').innerHTML = p?.cover ? '' : fallback;
-    if (p?.cover) Covers.url(p.cover).then(u => { if (Player.current() !== t || !u) return;
-      $('#mini-art').innerHTML = `<img src="${u}" alt="">`; $('#full-art').innerHTML = `<img src="${u}" alt="">`; });
+    const artKey = (p?.id || '') + '|' + (p?.cover?.id || '');
+    if ($('#full-art').dataset.k !== artKey) {
+      $('#full-art').dataset.k = artKey;
+      $('#mini-art').innerHTML = ''; $('#full-art').innerHTML = p?.cover ? '' : fallback;
+      if (p?.cover) Covers.url(p.cover).then(u => { if (Player.project() !== p || !u) return;
+        $('#mini-art').innerHTML = `<img src="${u}" alt="">`; $('#full-art').innerHTML = `<img src="${u}" alt="">`; });
+    }
     UI.markNow(); UI.starBtn(); drawWave(); UI.time(); updateMediaSession(); Queue.render();
-    if (!openPid) UI.home();
+    UI.home();
   },
   transport() {
     const playing = !audio.paused && !Player.loading;
     const ico = Player.loading ? ICON.load : playing ? ICON.pause : ICON.play;
     $('#mini-play').innerHTML = ico; $('#btn-play').innerHTML = ico;
     $('#btn-shuffle').classList.toggle('on', Player.shuffle);
-    const r = $('#btn-repeat'); r.classList.toggle('on', Player.repeat !== 'off'); r.textContent = Player.repeat === 'one' ? 'repeat 1' : 'repeat';
+    const r = $('#btn-repeat'); r.classList.toggle('on', Player.repeat !== 'off'); r.innerHTML = Player.repeat === 'one' ? ICON.repeat1 : ICON.repeat;
     $('#btn-pitch').classList.toggle('on', Player.pitchFollow);
     $$('#speed-chips button').forEach(b => b.classList.toggle('on', +b.dataset.r === Player.rate));
     $('#t-state').textContent = Player.loading ? 'loading' : '';
@@ -1235,7 +1303,7 @@ const UI = {
     el.textContent = pr ? `${pr.done} / ${pr.total}` : store.get('pinAll', false) ? 'on ✓' : 'off';
   },
   starBtn() { const t = Player.current(), b = $('#full-star'); if (!t) return; const on = !!Tags.of(t.id).star;
-    b.textContent = on ? '★' : '☆'; b.classList.toggle('on', on); },
+    b.innerHTML = on ? ICON.starfill : ICON.star; b.classList.toggle('on', on); },
 };
 Files.listeners.add(id => UI.trackState(id));
 
@@ -1327,6 +1395,7 @@ window.addEventListener('resize', drawWave);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !DEMO && lib && Auth.token() && Date.now() - (lib.scanned || 0) > 5 * 60e3) refresh(); });
 
 /* ---------- boot ---------- */
+paintIcons(); $$('.pill [data-icon]').forEach(i => { i.innerHTML = ICON[i.dataset.icon]; });
 UI.transport();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEMO_PREVIEW()) navigator.serviceWorker.register('sw.js').catch(() => {});
 function DEMO_PREVIEW() { return /claudeusercontent|claude\.ai/.test(location.hostname); }
@@ -1336,7 +1405,7 @@ if (!DEMO) {
   if (r?.error && r.error !== 'state_mismatch') { if (r.error === 'interaction_required' || r.error === 'login_required' || r.error === 'consent_required') store.del('signed_in'); }
   if (r?.error === 'access_denied') toast('Google sign-in was cancelled');
 }
-if (location.hostname === 'localhost') window.__m = { Player, Temp, Files, store }; // local testing only
+if (location.hostname === 'localhost') window.__m = { Player, Temp, Files, store, UI }; // local testing only
 UI.home();
 Stream.sendToken();
 Session.restore();
