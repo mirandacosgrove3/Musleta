@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 21 · dec 13';
+const BUILD = 'build 22 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -140,6 +140,14 @@ const Drive = {
     return send(up + 'multipart', body, { Authorization: 'Bearer ' + tok, 'Content-Type': 'multipart/related; boundary=' + b });
   }
 };
+// song and cover bytes: use the sign-in if it's fresh, otherwise the API key (works on the link-shared folder, never expires)
+async function mediaFetch(id) {
+  if (Auth.token()) { try { return await gapi('/files/' + id, { alt: 'media' }, true); } catch (e) { if (!(e instanceof AuthError) || !CFG.API_KEY) throw e; } }
+  if (!CFG.API_KEY) throw new AuthError();
+  const res = await fetch(`${API}/files/${encodeURIComponent(id)}?alt=media&key=${encodeURIComponent(CFG.API_KEY)}`);
+  if (!res.ok) throw new Error('Drive error ' + res.status);
+  return res;
+}
 async function listAll(q, fields) {
   const out = []; let pageToken;
   do {
@@ -279,7 +287,7 @@ const Files = {
     }
     const hit = (await (await caches.open(TRACK_CACHE)).match(this.key(t))) || (await (await caches.open(TEMP_CACHE)).match(this.key(t)));
     if (hit) return hit.blob();
-    const res = await gapi('/files/' + t.id, { alt: 'media' }, true);
+    const res = await mediaFetch(t.id);
     const total = t.size || +res.headers.get('Content-Length') || 0;
     let blob;
     if (res.body && total) {
@@ -318,7 +326,7 @@ const Covers = {
     if (DEMO) return Demo.cover(c);
     const cache = await caches.open(COVER_CACHE);
     const hit = await cache.match(this.key(c)); if (hit) return hit.blob();
-    const res = await gapi('/files/' + c.id, { alt: 'media' }, true);
+    const res = await mediaFetch(c.id);
     let blob = await res.blob();
     try { // shrink big artwork once so the grid stays light
       const bmp = await createImageBitmap(blob); const s = Math.min(1, 700 / Math.max(bmp.width, bmp.height));
@@ -493,7 +501,7 @@ const Temp = {
       this.idx[Files.key(t)] = { t: Date.now(), s: blob.size }; this.save();
       await this.evict();
       if (!Wave.get(t)) setTimeout(() => Wave.compute(t, blob), 300);
-    } catch (e) { if (e instanceof AuthError) UI.reconnect(); }
+    } catch (e) { /* background caching never nags; it just tries again next time */ }
     finally { this.busy.delete(t.id); }
   },
   async evict() {
@@ -716,6 +724,7 @@ const Session = {
 };
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { Session.save(); return; }
+  if (!DEMO && store.get('signed_in', false) && !Auth.token() && audio.paused) { Session.save(); trySilent(); return; } // renew quietly while paused
   // back in the app: make the buttons and position match what the audio is really doing
   Player.loading = Player.loading && !audio.paused; UI.transport(); UI.time(); Stream.sendToken();
 });
@@ -786,8 +795,9 @@ async function refresh(manual = false) {
   }
 }
 function trySilent() {
-  // a quick bounce through Google that comes straight back if you're still signed in
-  if (!audio.paused) { UI.reconnect(); return; }
+  // a quick bounce through Google that comes straight back if you're still signed in.
+  // never while music plays: playback doesn't need the sign-in, so it just waits for a paused moment
+  if (!audio.paused) return;
   const last = store.get('silent_at', 0);
   if (Date.now() - last < 20e3) { UI.reconnect(); return; }
   store.set('silent_at', Date.now()); Auth.begin(true);
@@ -1306,7 +1316,7 @@ const UI = {
   reconnect() {
     const n = $('#notice'); n.hidden = false;
     const t = store.get('auth', null), upgrade = t && !(t.scope || '').split(' ').includes(SCOPE);
-    n.innerHTML = (upgrade ? 'musleta needs one re-sign-in to organize your Drive (move, rename, covers, uploads).' : 'Drive session expired — saved songs still play.') +
+    n.innerHTML = (upgrade ? 'musleta needs one re-sign-in to organize your Drive (move, rename, covers, uploads).' : 'refreshing and editing need a quick re-sign-in. playback isn’t affected.') +
       ' <button class="txt" id="btn-reauth"><b>' + (upgrade ? 'sign in' : 'reconnect') + '</b></button>';
     $('#btn-reauth').onclick = () => Auth.begin(false);
   },
