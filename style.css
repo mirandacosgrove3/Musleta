@@ -89,6 +89,8 @@ input { font: inherit; color: inherit; }
 .swatches button.on { box-shadow: 0 0 0 2px var(--sheet), 0 0 0 3.5px var(--fg); }
 .full-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .full-title-row h3 { flex: 1; min-width: 0; }
+.opts-btn { font-size: 14px; color: var(--dim); padding: 8px 0 8px 6px; flex: none; }
+.scrim.top { z-index: 31; }
 .star-btn { font-size: 22px; width: 36px; height: 36px; flex: none; color: var(--dim); }
 .star-btn.on { color: var(--fg); }
 .track .dt { font-size: 11px; color: var(--dim); margin-top: 2px; }

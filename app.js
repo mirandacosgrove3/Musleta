@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 13 · dec 12';
+const BUILD = 'build 14 · dec 13';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -781,8 +781,8 @@ const Tags = {
 /* ---------- hold menu: star, color, rename, move, cover, trash ---------- */
 let item = null; // { kind: 'track'|'project'|'new', id, title, track, project, mode }
 const projById = id => lib?.projects.find(p => p.id === id);
-function openItem(o) { item = Object.assign({ mode: 'main' }, o); renderItem(); openSheet('#tagsheet'); }
-function closeItem() { closeSheet('#tagsheet'); item = null; }
+function openItem(o) { item = Object.assign({ mode: 'main' }, o); renderItem(); openSheet('#tagsheet'); $('#scrim').classList.toggle('top', sheetOpen('#full')); }
+function closeItem() { closeSheet('#tagsheet'); item = null; $('#scrim').classList.remove('top'); if (sheetOpen('#full')) $('#scrim').classList.add('on'); }
 function rerender() { store.set('lib', lib); UI.home(); if (openPid) { if (projById(openPid)) UI.project(openPid, true); else UI.closeProject(); } UI.starBtn?.(); }
 const actRow = (a, label, cls = '') => `<button class="field act ${cls}" data-a="${a}"><span>${label}</span><span>›</span></button>`;
 function renderItem() {
@@ -1171,6 +1171,7 @@ draggable('#full', [$('#full-grab'), $('#full-art')]);
 draggable('#settings', [$('#settings-grab')]);
 draggable('#tagsheet', [$('#tag-grab')]);
 $('#scrim').onclick = () => { if (sheetOpen('#tagsheet')) { closeItem(); return; } closeSheet('#full'); closeSheet('#settings'); };
+$('#full-opts').onclick = () => { const t = Player.current(); if (t) openItem({ kind: 'track', id: t.id, title: t.title, track: t }); };
 $('#full-star').onclick = () => { const t = Player.current(); if (!t) return; Tags.set(t.id, { star: !Tags.of(t.id).star }); UI.starBtn();
   if (openPid) UI.project(openPid, true); };
 
