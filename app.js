@@ -111,7 +111,12 @@ function buildProject(folder, files) {
 
 async function scanDrive() {
   const root = (store.get('root', '') || CFG.ROOT_FOLDER).trim();
-  const roots = await listAll(`name='${qEsc(root)}' and mimeType='application/vnd.google-apps.folder' and trashed=false`, 'id,name');
+  const FOLDER = `mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  let roots = await listAll(`name='${qEsc(root)}' and ${FOLDER}`, 'id,name');
+  if (!roots.length) { // same name, different capitalization
+    roots = (await listAll(`name contains '${qEsc(root)}' and ${FOLDER}`, 'id,name'))
+      .filter(f => f.name.trim().toLowerCase() === root.toLowerCase());
+  }
   if (!roots.length) throw new NoRootError();
   const rootId = roots[0].id;
   const F = 'id,name,mimeType,size,modifiedTime,md5Checksum';
