@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 11 · dec 12';
+const BUILD = 'build 12 · dec 12';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -326,7 +326,126 @@ const Wave = {
 const durs = store.get('durs', {});
 const durOf = t => durs[t.id];
 function setDur(t, d) { if (!isFinite(d) || !d) return; durs[t.id] = d; store.set('durs', durs);
-  const el = $(`.track[data-id="${CSS.escape(t.id)}"] .d`); if (el) el.textContent = fmt(d); }
+  const el = $(`.track[data-id="${CSS.escape(t.id)}"] .d`); if (el) el.textContent = fmt(d);
+  if (openPid && t.pid === openPid) projSub(); }
+function projSub() {
+  const p = lib?.projects.find(x => x.id === openPid); if (!p) return;
+  const total = p.tracks.reduce((s, t) => s + (durOf(t) || 0), 0);
+  $('#proj-sub').textContent = p.tracks.length + (p.tracks.length === 1 ? ' song' : ' songs') + (total >= 60 ? ' · ' + Math.round(total / 60) + ' min' : '');
+}
+
+/* ---------- song lengths from file headers (a few KB per song, no playing) ---------- */
+// read(start, end) → Promise<Uint8Array> of bytes [start, end] inclusive. Returns seconds or null.
+async function readDuration(read, size, ext) {
+  const u32be = (b, o) => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
+  const u32le = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 16777216;
+  const str = (b, o, n) => String.fromCharCode(...b.subarray(o, o + n));
+  const head = await read(0, Math.min(size, 16384) - 1);
+  const tag = str(head, 0, 4);
+
+  if (tag === 'RIFF' && str(head, 8, 4) === 'WAVE') { // WAV
+    let o = 12, byteRate = 0;
+    while (o + 8 <= head.length) {
+      const id = str(head, o, 4), len = u32le(head, o + 4);
+      if (id === 'fmt ') byteRate = u32le(head, o + 16);
+      if (id === 'data' && byteRate) return Math.min(len, size - o - 8) / byteRate;
+      o += 8 + len + (len & 1);
+    }
+    return null;
+  }
+  if (tag === 'FORM' && (str(head, 8, 4) === 'AIFF' || str(head, 8, 4) === 'AIFC')) { // AIFF
+    let o = 12;
+    while (o + 8 <= head.length) {
+      const id = str(head, o, 4), len = u32be(head, o + 4);
+      if (id === 'COMM') {
+        const frames = u32be(head, o + 10), e = ((head[o + 16] & 0x7f) << 8) | head[o + 17];
+        const mant = u32be(head, o + 18) * 4294967296 + u32be(head, o + 22);
+        const rate = mant * Math.pow(2, e - 16383 - 63);
+        return rate ? frames / rate : null;
+      }
+      o += 8 + len + (len & 1);
+    }
+    return null;
+  }
+  if (tag === 'fLaC') { // FLAC STREAMINFO
+    const o = 8 + 10, rate = (head[o] << 12) | (head[o + 1] << 4) | (head[o + 2] >> 4);
+    const total = (head[o + 3] & 0x0f) * 4294967296 + u32be(head, o + 4);
+    return rate && total ? total / rate : null;
+  }
+  if (str(head, 4, 4) === 'ftyp') { // MP4 / M4A: walk top-level boxes to moov → mvhd
+    let o = 0;
+    for (let guard = 0; guard < 64 && o < size; guard++) {
+      const h = o + 16 <= head.length ? head.subarray(o, o + 16) : await read(o, Math.min(size, o + 16) - 1);
+      let len = u32be(h, 0); const id = str(h, 4, 4), hdr = len === 1 ? 16 : 8;
+      if (len === 1) len = u32be(h, 8) * 4294967296 + u32be(h, 12);
+      if (len === 0) len = size - o;
+      if (id === 'moov') {
+        const m = await read(o + hdr, Math.min(size, o + hdr + 4096) - 1);
+        let p = 0;
+        while (p + 8 <= m.length) {
+          const l = u32be(m, p);
+          if (str(m, p + 4, 4) === 'mvhd') {
+            const v = m[p + 8];
+            if (v === 1) { const ts = u32be(m, p + 28), d = u32be(m, p + 32) * 4294967296 + u32be(m, p + 36); return ts ? d / ts : null; }
+            const ts = u32be(m, p + 20), d = u32be(m, p + 24); return ts ? d / ts : null;
+          }
+          if (l < 8) break; p += l;
+        }
+        return null;
+      }
+      if (len < 8) return null;
+      o += len;
+    }
+    return null;
+  }
+  // MP3: skip ID3v2, find the first frame, use Xing/Info/VBRI frame count, else constant bitrate
+  let start = 0, buf = head;
+  if (tag.startsWith('ID3')) {
+    start = 10 + ((head[6] & 0x7f) << 21 | (head[7] & 0x7f) << 14 | (head[8] & 0x7f) << 7 | (head[9] & 0x7f)) + (head[5] & 0x10 ? 10 : 0);
+    buf = start + 4096 <= head.length ? head.subarray(start) : await read(start, Math.min(size, start + 8192) - 1);
+  }
+  const BR = { 1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], 2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] };
+  const SR = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
+  for (let i = 0; i + 4 < buf.length; i++) {
+    if (buf[i] !== 0xff || (buf[i + 1] & 0xe0) !== 0xe0) continue;
+    const ver = (buf[i + 1] >> 3) & 3, layer = (buf[i + 1] >> 1) & 3, bri = buf[i + 2] >> 4, sri = (buf[i + 2] >> 2) & 3, mono = (buf[i + 3] >> 6) === 3;
+    if (ver === 1 || layer !== 1 || bri === 0 || bri === 15 || sri === 3) continue; // layer III only
+    const rate = SR[ver][sri], kbps = BR[ver === 3 ? 1 : 2][bri], spf = ver === 3 ? 1152 : 576;
+    const side = ver === 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
+    const x = i + 4 + side, xs = str(buf, x, 4);
+    if ((xs === 'Xing' || xs === 'Info') && buf[x + 7] & 1) return u32be(buf, x + 8) * spf / rate;
+    if (str(buf, i + 36, 4) === 'VBRI') return u32be(buf, i + 36 + 14) * spf / rate;
+    return (size - start - i) * 8 / (kbps * 1000);
+  }
+  return null;
+}
+
+async function rangeRead(t, s, e) {
+  const tok = Auth.token(), headers = { Range: `bytes=${s}-${e}` }; let url;
+  if (tok) { url = `${API}/files/${encodeURIComponent(t.id)}?alt=media`; headers.Authorization = 'Bearer ' + tok; }
+  else if (CFG.API_KEY) url = `${API}/files/${encodeURIComponent(t.id)}?alt=media&key=${encodeURIComponent(CFG.API_KEY)}`;
+  else throw new AuthError();
+  const ctl = new AbortController(), res = await fetch(url, { headers, signal: ctl.signal });
+  if (!res.ok) throw new Error('range ' + res.status);
+  if (res.status === 200 && t.size > e - s + 1) { ctl.abort(); throw new Error('no range support'); } // never pull a whole song for this
+  return new Uint8Array(await res.arrayBuffer());
+}
+const Lengths = { // fills in every song's length in the background, 3 at a time, then remembers it
+  q: [], running: 0, tried: new Set(),
+  want(tracks) {
+    if (DEMO) return;
+    for (const t of tracks) if (!durOf(t) && t.size && !this.tried.has(t.id)) { this.tried.add(t.id); this.q.push(t); }
+    this.pump();
+  },
+  pump() {
+    while (this.running < 3 && this.q.length) {
+      const t = this.q.shift(); this.running++;
+      readDuration((s, e) => rangeRead(t, s, e), t.size, ext(t.name))
+        .then(d => { if (d && isFinite(d) && d > 0 && d < 86400) setDur(t, d); })
+        .catch(() => {}).finally(() => { this.running--; this.pump(); });
+    }
+  }
+};
 
 /* ---------- player ---------- */
 const audio = $('#audio');
@@ -486,7 +605,7 @@ async function refresh(manual = false) {
   try {
     lib = await scanDrive(); store.set('lib', lib); UI.home();
     if (openPid) { if (lib.projects.some(p => p.id === openPid)) UI.project(openPid, true); else UI.closeProject(); }
-    Files.prune(lib);
+    Files.prune(lib); Lengths.want(lib.projects.flatMap(p => p.tracks));
     if (store.get('pinAll', false)) Offline.fillAll();
     else for (const id of store.get('pinned', [])) { const p = lib.projects.find(x => x.id === id); if (p) Offline.fill(p); }
   } catch (e) {
@@ -850,7 +969,7 @@ const UI = {
     const pc = $('#proj-cover');
     pc.innerHTML = `<div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>`;
     if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', pc); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
-    const cur = Player.current(), sort = TrackSort.get(pid), list = TrackSort.apply(pid, p.tracks), field = TrackSort.field(pid);
+    const cur = Player.current(), sort = TrackSort.get(pid), list = TrackSort.apply(pid, p.tracks), field = TrackSort.field(pid) || 'modified';
     const custom = sort.k === 'custom';
     const used = new Set(p.tracks.map(t => Tags.of(t.id).color).filter(Boolean)), anyStar = p.tracks.some(t => Tags.of(t.id).star);
     let f = filterBy[pid] || 'all';
@@ -866,7 +985,7 @@ const UI = {
     $('#tracks').innerHTML = shown.map((t, i) => `
       <li class="track${cur && cur.id === t.id ? ' now' : ''}" data-id="${esc(t.id)}" data-i="${i}">
         <span class="n">${String(i + 1).padStart(2, '0')}</span>
-        <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span>${field && t[field] ? `<span class="dt">${fmtDate(t[field])}</span>` : ''}</span>
+        <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span>${t[field] ? `<span class="dt">${field === 'created' ? 'added ' : ''}${fmtDate(t[field])}</span>` : ''}</span>
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i>${dragOk ? '<span class="handle" aria-label="drag to reorder">≡</span>' : ''}</li>`).join('');
     $('#tracks').classList.toggle('custom', dragOk);
     if (dragOk) enableReorder($('#tracks'), pid, () => UI.project(pid, true));
@@ -882,7 +1001,7 @@ const UI = {
     $('#btn-play-all').onclick = () => { if (shown.length) { Player.playList(shown, 0, false); UI.markNow(); } };
     $('#btn-shuffle-all').onclick = () => { if (shown.length) { Player.playList(shown, -1, true); UI.markNow(); } };
     $('#btn-pin').onclick = () => Offline.toggle(p);
-    UI.pin(p); p.tracks.forEach(t => UI.trackState(t.id));
+    UI.pin(p); p.tracks.forEach(t => UI.trackState(t.id)); Lengths.want(p.tracks);
     $('#project').classList.remove('off'); $('#home').classList.add('under');
     if (!silent) $('#project').scrollTop = 0;
   },
