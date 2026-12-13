@@ -6,10 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="[ ]">
+<meta name="apple-mobile-web-app-title" content="musleta">
 <meta name="theme-color" content="#000000">
-<title>[ ]</title>
-<meta name="claude:search" content="A minimal personal music player for work-in-progress songs, styled after private demo-sharing apps. Projects show as a grid of square covers; tapping one lists its tracks, and a mini player expands into a full-screen player with a waveform scrubber, shuffle, repeat and speed control. Thin Helvetica, monochrome, black or white.">
+<title>musleta</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="style.css">
@@ -19,7 +18,7 @@
   <!-- home -->
   <section id="home" class="view">
     <header class="bar">
-      <h1 class="logo" id="logo">[ ]</h1>
+      <h1 class="logo" id="logo">musleta</h1>
       <div class="bar-actions">
         <button class="txt" id="btn-refresh">refresh</button>
         <button class="txt" id="btn-settings">settings</button>
@@ -34,7 +33,7 @@
   <section id="project" class="view off">
     <header class="bar">
       <button class="txt" id="btn-back">← back</button>
-      <div class="bar-actions"><button class="txt" id="btn-pin">[ save offline ]</button></div>
+      <div class="bar-actions"><button class="txt" id="btn-pin">save offline</button></div>
     </header>
     <div class="proj-head">
       <div class="proj-cover" id="proj-cover"></div>
@@ -44,6 +43,7 @@
         <div class="proj-actions">
           <button class="pill" id="btn-play-all">play</button>
           <button class="pill ghost" id="btn-shuffle-all">shuffle</button>
+          <button class="txt sortbtn" id="btn-sort"></button>
         </div>
       </div>
     </div>
@@ -93,7 +93,7 @@
   <h3>settings</h3>
   <label class="field"><span class="dim">drive folder</span><input id="set-root" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
   <div class="field"><span class="dim">sort projects</span>
-    <div class="seg"><button data-sort="recent">recent</button><button data-sort="az">a–z</button></div>
+    <div class="seg"><button data-sort="recent">newest</button><button data-sort="oldest">oldest</button><button data-sort="az">a–z</button></div>
   </div>
   <div class="field"><span class="dim">downloaded</span><span id="set-usage">—</span></div>
   <div class="field-row">

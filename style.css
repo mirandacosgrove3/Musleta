@@ -60,7 +60,8 @@ input { font: inherit; color: inherit; }
 .proj-meta { min-width: 0; padding-bottom: 2px; }
 .proj-meta h2 { margin: 0; font-weight: 200; font-size: 30px; line-height: 1.02; word-break: break-word; }
 .proj-meta p { margin: 6px 0 0; font-size: 13px; }
-.proj-actions { display: flex; gap: 8px; margin-top: 16px; }
+.proj-actions { display: flex; gap: 8px; margin-top: 16px; align-items: center; flex-wrap: wrap; }
+.sortbtn { font-size: 13px; color: var(--dim); margin-left: 4px; }
 .pill { font-size: 14px; padding: 9px 18px; border-radius: 999px; background: var(--fg); color: var(--bg); font-weight: 400; }
 .pill.ghost { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--line); }
 
@@ -69,7 +70,9 @@ input { font: inherit; color: inherit; }
   min-height: 54px; border-top: 1px solid var(--line); cursor: pointer; }
 .track:active { opacity: .45; }
 .track .n { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.track .tt { min-width: 0; display: flex; flex-direction: column; padding: 8px 0; }
 .track .t { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track .dt { font-size: 11px; color: var(--dim); margin-top: 2px; }
 .track .d { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .track.now .t { font-weight: 400; }
 .track.now .n { color: var(--mark); }

@@ -1,11 +1,11 @@
-/* [ ] — personal Drive-backed music player
+/* musleta — personal Drive-backed music player
    Architecture: static PWA. Google sign-in (OAuth redirect, drive.readonly) → list one Drive folder →
    each subfolder is a project → tracks are downloaded whole with fetch(), kept in Cache Storage,
    and played from a local blob. Everything after the first play of a track is local and instant. */
 (() => {
 'use strict';
 
-const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'untitled', APP_NAME: '[ ]' }, window.CONFIG || {});
+const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -100,13 +100,15 @@ function buildProject(folder, files) {
   const tracks = files.filter(f => !isFolder(f) && isAudio(f))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
     .map(f => ({ id: f.id, name: f.name, title: cleanTitle(f.name), mime: AUDIO_EXT[ext(f.name)] || f.mimeType || 'audio/mpeg',
-      size: +f.size || 0, ver: f.md5Checksum || f.modifiedTime || '0', pid: folder.id }));
+      size: +f.size || 0, ver: f.md5Checksum || f.modifiedTime || '0', pid: folder.id,
+      created: Date.parse(f.createdTime) || 0, modified: Date.parse(f.modifiedTime) || 0 }));
   const imgs = files.filter(isImage);
   const cov = imgs.find(f => /^(cover|folder|front|artwork|art)\b/i.test(f.name)) || imgs[0];
   const times = files.map(f => Date.parse(f.modifiedTime) || 0);
   return { id: folder.id, name: folder.name, tracks,
     cover: cov ? { id: cov.id, ver: cov.md5Checksum || cov.modifiedTime || '0' } : null,
-    modified: Math.max(Date.parse(folder.modifiedTime) || 0, ...times, 0) };
+    modified: Math.max(Date.parse(folder.modifiedTime) || 0, ...times, 0),
+    added: Math.max(0, ...tracks.map(t => t.created)), first: Math.min(Infinity, ...tracks.map(t => t.created || Infinity)) };
 }
 
 async function scanDrive() {
@@ -119,7 +121,7 @@ async function scanDrive() {
   }
   if (!roots.length) throw new NoRootError();
   const rootId = roots[0].id;
-  const F = 'id,name,mimeType,size,modifiedTime,md5Checksum';
+  const F = 'id,name,mimeType,size,createdTime,modifiedTime,md5Checksum';
   const top = await listAll(`'${rootId}' in parents and trashed=false`, F);
   const folders = top.filter(isFolder);
   const projects = [];
@@ -142,7 +144,8 @@ const Demo = {
     const mk = (id, name, n, hue, cover = true) => ({ id, name, modified: Date.now() - id.length * 1e7,
       cover: cover ? { id: 'c' + id, ver: '1', hue } : null,
       tracks: Array.from({ length: n }, (_, i) => ({ id: id + i, name: '', title: DEMO_TITLES[(id.charCodeAt(0) + i * 3) % DEMO_TITLES.length],
-        mime: 'audio/wav', size: 0, ver: '1', pid: id, seed: id.charCodeAt(0) * 7 + i })) });
+        mime: 'audio/wav', size: 0, ver: '1', pid: id, seed: id.charCodeAt(0) * 7 + i,
+        created: Date.now() - (id.charCodeAt(0) * 9 + i * 37) % 300 * 864e5, modified: Date.now() - (id.charCodeAt(0) * 5 + i * 53) % 400 * 864e5 })) });
     return { root: 'demo', scanned: Date.now(), projects: [
       mk('a', 'nuestra final invierno (wip)', 7, 350), mk('b', 'tapes 03', 5, 210), mk('c', 'voice memos', 4, 0, false),
       mk('d', 'bounce 11.12', 3, 40), mk('e', 'refs', 6, 120), Object.assign(mk('f', 'loose', 3, 0, false), { loose: true }) ] };
@@ -169,12 +172,11 @@ const Demo = {
     const g = x.createLinearGradient(0, 0, 600, 600);
     g.addColorStop(0, `hsl(${c.hue},70%,${c.hue === 350 ? 46 : 22}%)`); g.addColorStop(1, `hsl(${(c.hue + 40) % 360},30%,6%)`);
     x.fillStyle = g; x.fillRect(0, 0, 600, 600);
-    x.fillStyle = 'rgba(255,255,255,.85)'; x.font = '200 120px Helvetica Neue, Helvetica, Inter, Arial'; x.fillText('[ ]', 40, 540);
-    return new Promise(r => cv.toBlob(r, 'image/jpeg', .9));
+        return new Promise(r => cv.toBlob(r, 'image/jpeg', .9));
   }
 };
 const DEMO_TITLES = ['ghost in the rinse', 'pale starter', 'tuesday reprise', 'cold open', 'lucid (bounce 2)', 'rooftop demo',
-  'sin título 4', 'slow ferris', 'night bus idea', 'glass hymn', 'pocket loop', 'afterimage', 'velvet static', 'hold me (rough)'];
+  'parked 4', 'slow ferris', 'night bus idea', 'glass hymn', 'pocket loop', 'afterimage', 'velvet static', 'hold me (rough)'];
 
 /* ---------- caches ---------- */
 const Files = {
@@ -393,7 +395,9 @@ let openPid = null;
 function sortedProjects() {
   const ps = (lib?.projects || []).slice(), mode = store.get('sort', 'recent');
   const loose = ps.filter(p => p.loose), rest = ps.filter(p => !p.loose);
-  rest.sort(mode === 'az' ? (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) : (a, b) => b.modified - a.modified);
+  const newest = p => p.added || p.modified || 0, oldest = p => (isFinite(p.first) && p.first) || p.modified || 0;
+  rest.sort(mode === 'az' ? (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })
+    : mode === 'oldest' ? (a, b) => oldest(a) - oldest(b) : (a, b) => newest(b) - newest(a));
   return rest.concat(loose);
 }
 
@@ -438,6 +442,25 @@ const Offline = {
       try { await Files.get(t); } catch (e) { if (e instanceof AuthError) { UI.reconnect(); return; } }
     }
     if (openPid === p.id) UI.pin(p);
+  }
+};
+
+/* ---------- track sorting ---------- */
+const fmtDate = ms => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const TrackSort = {
+  opts: [
+    { k: 'file-desc', label: 'file date, newest', f: 'modified', dir: -1 },
+    { k: 'file-asc', label: 'file date, oldest', f: 'modified', dir: 1 },
+    { k: 'added-desc', label: 'added to Drive, newest', f: 'created', dir: -1 },
+    { k: 'added-asc', label: 'added to Drive, oldest', f: 'created', dir: 1 },
+    { k: 'name', label: 'name / track #', f: null, dir: 1 }
+  ],
+  get() { const k = store.get('tsort', 'file-desc'); return this.opts.find(o => o.k === k) || this.opts[0]; },
+  field() { return this.get().f; },
+  next() { const i = this.opts.indexOf(this.get()); store.set('tsort', this.opts[(i + 1) % this.opts.length].k); },
+  apply(tracks) {
+    const o = this.get(); if (!o.f) return tracks.slice(); // already in natural file-name order
+    return tracks.slice().sort((a, b) => ((a[o.f] || 0) - (b[o.f] || 0)) * o.dir);
   }
 };
 
@@ -486,25 +509,28 @@ const UI = {
     const pc = $('#proj-cover');
     pc.innerHTML = `<div class="cover">${p.cover ? '<img alt="">' : `<div class="type">${esc(p.name)}</div>`}</div>`;
     if (p.cover) Covers.url(p.cover).then(u => { const img = $('img', pc); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
-    const cur = Player.current();
-    $('#tracks').innerHTML = p.tracks.map((t, i) => `
+    const cur = Player.current(), sort = TrackSort.get(), list = TrackSort.apply(p.tracks), field = TrackSort.field();
+    $('#btn-sort').textContent = 'sort: ' + sort.label;
+    $('#btn-sort').onclick = () => { TrackSort.next(); UI.project(pid, true); };
+    $('#tracks').innerHTML = list.map((t, i) => `
       <li class="track${cur && cur.id === t.id ? ' now' : ''}" data-id="${esc(t.id)}" data-i="${i}">
-        <span class="n">${String(i + 1).padStart(2, '0')}</span><span class="t">${esc(t.title)}</span>
+        <span class="n">${String(i + 1).padStart(2, '0')}</span>
+        <span class="tt"><span class="t">${esc(t.title)}</span>${field && t[field] ? `<span class="dt">${fmtDate(t[field])}</span>` : ''}</span>
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i></li>`).join('');
     $$('.track').forEach(li => li.onclick = () => {
       const i = +li.dataset.i;
-      if (Player.current()?.id === p.tracks[i].id) { UI.openFull(); return; }
-      Player.playList(p.tracks, i, false); UI.markNow();
+      if (Player.current()?.id === list[i].id) { UI.openFull(); return; }
+      Player.playList(list, i, false); UI.markNow();
     });
-    $('#btn-play-all').onclick = () => { Player.playList(p.tracks, 0, false); UI.markNow(); };
-    $('#btn-shuffle-all').onclick = () => { Player.playList(p.tracks, -1, true); UI.markNow(); };
+    $('#btn-play-all').onclick = () => { Player.playList(list, 0, false); UI.markNow(); };
+    $('#btn-shuffle-all').onclick = () => { Player.playList(list, -1, true); UI.markNow(); };
     $('#btn-pin').onclick = () => Offline.toggle(p);
     UI.pin(p); p.tracks.forEach(t => UI.trackState(t.id));
     $('#project').classList.remove('off'); $('#home').classList.add('under');
     if (!silent) $('#project').scrollTop = 0;
   },
   closeProject() { openPid = null; $('#project').classList.add('off'); $('#home').classList.remove('under'); UI.home(); },
-  pin(p) { $('#btn-pin').textContent = Offline.pinned(p.id) ? '[ saved offline ✓ ]' : '[ save offline ]'; },
+  pin(p) { $('#btn-pin').textContent = Offline.pinned(p.id) ? 'saved offline ✓' : 'save offline'; },
   async trackState(id) {
     const li = $(`.track[data-id="${CSS.escape(id)}"]`); if (!li) return;
     const dot = $('.state', li), p = lib?.projects.find(x => x.id === openPid), t = p?.tracks.find(x => x.id === id); if (!t) return;

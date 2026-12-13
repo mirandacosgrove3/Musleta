@@ -1,4 +1,4 @@
-# [ ]
+# musleta
 
 Personal music player for work-in-progress songs, streamed from one Google Drive folder.
 

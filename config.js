@@ -6,5 +6,5 @@ window.CONFIG = {
   // leave empty: sign-in returns to whatever address you opened the app from.
   // That address must be listed (exactly, capital letters included) under the Google client's Authorized redirect URIs.
   REDIRECT_URI: '',
-  APP_NAME: '[ ]'
+  APP_NAME: 'musleta'
 };
