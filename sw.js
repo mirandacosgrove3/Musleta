@@ -1,9 +1,9 @@
 // App shell only. Audio and covers are cached by the page itself (Cache Storage);
 // Google API requests are never touched here.
 // Network-first: when online you always get the latest code; the saved copy is only for offline launches.
-const SHELL = 'shell-v24';
+const SHELL = 'shell-v25';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
-  'icon-180.png', 'icon-192.png', 'icon-512.png'];
+  'icon-180.png?v=2', 'icon-192.png?v=2', 'icon-512.png?v=2'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))
