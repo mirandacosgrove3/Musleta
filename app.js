@@ -5,11 +5,12 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 22 · dec 13';
+const BUILD = 'build 23 · dec 15';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const MARKS_FILE = 'musleta-marks.json'; // stars, colors, custom orders, sorts — kept in Drive so they survive reinstalls
 const API = 'https://www.googleapis.com/drive/v3';
 const TRACK_CACHE = 'tracks-v1', TEMP_CACHE = 'temp-v1', COVER_CACHE = 'covers-v1';
 const KEY_BASE = new URL('./__cache/', location.href).href;
@@ -144,7 +145,7 @@ const Drive = {
 async function mediaFetch(id) {
   if (Auth.token()) { try { return await gapi('/files/' + id, { alt: 'media' }, true); } catch (e) { if (!(e instanceof AuthError) || !CFG.API_KEY) throw e; } }
   if (!CFG.API_KEY) throw new AuthError();
-  const res = await fetch(`${API}/files/${encodeURIComponent(id)}?alt=media&key=${encodeURIComponent(CFG.API_KEY)}`);
+  const res = await fetch(`${API}/files/${encodeURIComponent(id)}?alt=media&key=${encodeURIComponent(CFG.API_KEY)}`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Drive error ' + res.status);
   return res;
 }
@@ -205,7 +206,8 @@ async function scanDrive() {
   loose.loose = true;
   if (loose.tracks.length) projects.push(loose);
   if (!store.get('email', '')) gapi('/about', { fields: 'user(emailAddress)' }).then(r => store.set('email', r.user.emailAddress)).catch(() => {});
-  return { root, rootId, projects, scanned: Date.now() };
+  const marks = top.find(f => f.name === MARKS_FILE && !isFolder(f));
+  return { root, rootId, projects, marksId: marks?.id || null, scanned: Date.now() };
 }
 
 /* ---------- demo source (generated audio, no network) ---------- */
@@ -784,6 +786,7 @@ async function refresh(manual = false) {
   if (manual) toast('refreshing…', 1200);
   try {
     lib = await scanDrive(); store.set('lib', lib); UI._homeSig = null; UI.home(); Session.restore();
+    Sync.fileId = lib.marksId; await Sync.pull().catch(e => console.warn('marks pull', e)); Sync.push();
     if (openPid) { if (lib.projects.some(p => p.id === openPid)) UI.project(openPid, true); else UI.closeProject(); }
     Files.prune(lib); Temp.prune(lib); Lengths.want(lib.projects.flatMap(p => p.tracks));
     if (store.get('pinAll', false)) Offline.fillAll();
@@ -888,7 +891,7 @@ const Tags = {
     const t = Object.assign({}, this.of(id), patch);
     if (!t.star) delete t.star; if (!t.color) { delete t.color; delete t.style; } if (!t.style) delete t.style;
     if (Object.keys(t).length) this.all[id] = t; else delete this.all[id];
-    store.set('tags', this.all);
+    store.set('tags', this.all); Sync.touch('tag:' + id);
   },
   html() { return ''; }, // colors show as a tinted row or colored text, no dots
   style(id) { const t = this.of(id); return t.color ? (t.style || store.get('tagStyle', 'row')) : null; },
@@ -1089,6 +1092,67 @@ function longPress(el, fn) {
 const wasHeld = el => { if (el.dataset.held) { delete el.dataset.held; return true; } return false; };
 const filterBy = {}; // per project, this session: 'all' | 'star' | color
 
+/* ---------- marks sync: one small JSON file in the musleta folder ----------
+   every change is time-stamped per item; on load the newer side wins, item by item, so nothing is lost either way */
+const setOrder = (pid, ids) => { store.set('order:' + pid, ids); Sync.touch('order:' + pid); };
+const Sync = {
+  t: store.get('syncT', null), fileId: null, timer: null,
+  init() {
+    if (this.t) return;
+    // first run on a device: older local marks get a tiny timestamp so anything already in Drive wins
+    this.t = {};
+    for (const id of Object.keys(store.get('tags', {}))) this.t['tag:' + id] = 1;
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i);
+      if (k.startsWith('b:order:') || k.startsWith('b:tsort:')) this.t[k.slice(2)] = 1; }
+    store.set('syncT', this.t); if (Object.keys(this.t).length) store.set('syncDirty', true);
+  },
+  touch(k) { this.t[k] = Date.now(); store.set('syncT', this.t); store.set('syncDirty', true); clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 2500); },
+  doc() {
+    const d = { app: 'musleta', v: 1, saved: new Date().toISOString(), t: this.t, tags: {}, orders: {}, sorts: {}, tagStyle: store.get('tagStyle', 'row'), durs };
+    for (const k of Object.keys(this.t)) {
+      if (k.startsWith('tag:')) { const v = Tags.all[k.slice(4)]; if (v) d.tags[k.slice(4)] = v; }
+      else if (k.startsWith('order:')) { const v = store.get(k, null); if (v) d.orders[k.slice(6)] = v; }
+      else if (k.startsWith('tsort:')) { const v = store.get(k, null); if (v) d.sorts[k.slice(6)] = v; }
+    }
+    return d;
+  },
+  async pull() {
+    if (DEMO || !this.fileId) return;
+    const res = await mediaFetch(this.fileId); const d = await res.json();
+    if (d?.app !== 'musleta') return;
+    let changed = false, localNewer = false; const rt = d.t || {};
+    for (const k of new Set([...Object.keys(rt), ...Object.keys(this.t)])) {
+      const a = this.t[k] || 0, b = rt[k] || 0;
+      if (b > a) {
+        changed = true; this.t[k] = b;
+        if (k.startsWith('tag:')) { const id = k.slice(4); if (d.tags?.[id]) Tags.all[id] = d.tags[id]; else delete Tags.all[id]; }
+        else if (k.startsWith('order:')) { const v = d.orders?.[k.slice(6)]; v ? store.set(k, v) : store.del(k); }
+        else if (k.startsWith('tsort:')) { const v = d.sorts?.[k.slice(6)]; v ? store.set(k, v) : store.del(k); }
+      } else if (a > b) localNewer = true;
+    }
+    for (const [id, s] of Object.entries(d.durs || {})) if (!durs[id]) { durs[id] = s; changed = true; }
+    if (changed) { store.set('tags', Tags.all); store.set('syncT', this.t); store.set('durs', durs); UI._homeSig = null; rerender(); }
+    if (localNewer) store.set('syncDirty', true);
+  },
+  async push() {
+    if (DEMO || !store.get('syncDirty', false) || !lib?.rootId) return;
+    const tok = Auth.token(); if (!tok) return; // tries again after the next sign-in
+    const body = new Blob([JSON.stringify(this.doc())], { type: 'application/json' });
+    try {
+      if (this.fileId) {
+        const r = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${this.fileId}?uploadType=media&fields=id`,
+          { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body });
+        if (r.status === 404) { this.fileId = null; return this.push(); }
+        if (!r.ok) throw new Error('marks save ' + r.status);
+      } else {
+        const f = await Drive.upload(body, lib.rootId, MARKS_FILE); this.fileId = f.id; lib.marksId = f.id; store.set('lib', lib);
+      }
+      store.set('syncDirty', false);
+    } catch (e) { console.warn(e); }
+  }
+};
+Sync.init();
+
 /* ---------- track sorting ---------- */
 const fmtDate = ms => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const TrackSort = {
@@ -1105,8 +1169,8 @@ const TrackSort = {
   field(pid) { return this.get(pid).f; },
   next(pid, current) {
     const i = this.opts.indexOf(this.get(pid)), n = this.opts[(i + 1) % this.opts.length];
-    if (n.k === 'custom' && !store.get('order:' + pid, null)) store.set('order:' + pid, current.map(t => t.id)); // start from what you see
-    store.set('tsort:' + pid, n.k); store.set('tsort', n.k);
+    if (n.k === 'custom' && !store.get('order:' + pid, null)) setOrder(pid, current.map(t => t.id)); // start from what you see
+    store.set('tsort:' + pid, n.k); store.set('tsort', n.k); Sync.touch('tsort:' + pid);
   },
   apply(pid, tracks) {
     const o = this.get(pid);
@@ -1248,7 +1312,7 @@ const UI = {
         <span class="tt"><span class="t">${Tags.html(t.id)}${esc(t.title)}${Tags.star(t.id)}</span>${t[field] ? `<span class="dt">${field === 'created' ? 'added ' : ''}${fmtDate(t[field])}</span>` : ''}</span>
         <span class="d">${durOf(t) ? fmt(durOf(t)) : ''}</span><i class="state"></i>${dragOk ? '<span class="handle" aria-label="drag to reorder">≡</span>' : ''}</li>`).join('');
     $('#tracks').classList.toggle('custom', dragOk);
-    if (dragOk) enableReorder($('#tracks'), (a, b, rows) => { const ids = rows.map(r => r.dataset.id); ids.splice(b, 0, ids.splice(a, 1)[0]); store.set('order:' + pid, ids); }, () => UI.project(pid, true));
+    if (dragOk) enableReorder($('#tracks'), (a, b, rows) => { const ids = rows.map(r => r.dataset.id); ids.splice(b, 0, ids.splice(a, 1)[0]); setOrder(pid, ids); }, () => UI.project(pid, true));
     $$('.track').forEach(li => longPress(li, () => { if (Sel.on) return; const t = shown[+li.dataset.i]; openItem({ kind: 'track', id: t.id, title: t.title, track: t }); }));
     $('#btn-add').hidden = DEMO;
     $('#btn-add').onclick = () => { if (needsDrive()) return; addTo = p; $('#pick-audio').value = ''; $('#pick-audio').click(); };
