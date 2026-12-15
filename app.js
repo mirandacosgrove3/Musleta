@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 23 · dec 15';
+const BUILD = 'build 24 · dec 15';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -883,7 +883,7 @@ const Offline = {
 };
 
 /* ---------- stars + colors (saved on this device) ---------- */
-const COLORS = { red: '#e1001a', orange: '#ff7a00', yellow: '#f2c400', green: '#22a559', blue: '#1f6bff', purple: '#8e44e0', gray: '#8a8a8a' };
+const COLORS = { red: '#e1001a', orange: '#ff7a00', yellow: '#f2c400', green: '#22a559', blue: '#1f6bff', purple: '#8e44e0', pink: '#ff2fb4', gray: '#8a8a8a' };
 const Tags = {
   all: store.get('tags', {}),
   of(id) { return this.all[id] || {}; },
