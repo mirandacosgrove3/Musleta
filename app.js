@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 24 · dec 15';
+const BUILD = 'build 25 · dec 15';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -549,9 +549,30 @@ const Player = {
     this.buildOrder(shuffle && startIdx === -1 ? null : Math.max(0, startIdx));
     this.load(true);
   },
+  // where a song plays from, decided instantly from what's already in memory (no waiting on storage checks)
+  quickSrc(t) {
+    if (DEMO || this.noLocal === t.id) return null;
+    if (Local.ready()) {
+      if (Downloads.kept(t)) return { src: Local.url(t, TRACK_CACHE), streaming: false };
+      if (Temp.idx[Files.key(t)]) return { src: Local.url(t, TEMP_CACHE), streaming: false };
+    }
+    if (Stream.direct()) return { src: Stream.url(t), streaming: true };
+    return null;
+  },
   async load(autoplay) {
     const t = this.current(); if (!t) return;
-    const my = ++this.token; this.loading = true; UI.nowPlaying(); UI.transport();
+    const my = ++this.token; this.loading = true;
+    // fast path: switch the source and press play in the same instant the last song ended, so iOS never
+    // sees a silent gap in the background (a gap is when it may stop letting the app play)
+    const q = autoplay ? this.quickSrc(t) : null;
+    if (q) {
+      this.streaming = q.streaming; audio.src = q.src; this.applyRate();
+      audio.play().catch(() => {});
+      UI.nowPlaying(); UI.transport(); this.prefetch(my);
+      if (!q.streaming) { Temp.touch(t); if (!Wave.get(t)) Files.where(t).then(w => w && Files.blobFrom(w, t)).then(b => b && Wave.compute(t, b)); }
+      return;
+    }
+    UI.nowPlaying(); UI.transport();
     try {
       const where = await Files.where(t);
       if (my !== this.token) return;
