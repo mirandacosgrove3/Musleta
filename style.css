@@ -72,9 +72,6 @@ input { font: inherit; color: inherit; }
 .empty .pill { margin-top: 26px; }
 
 /* folder sorting + arranging */
-.homebar { display: flex; justify-content: space-between; align-items: center; min-height: 40px; margin-top: 2px; }
-.homebar .sortbtn { margin: 0; min-height: 40px; }
-.homebar + .grid { margin-top: 8px; }
 .sortopt { color: var(--dim); }
 .sortopt.on { color: var(--fg); font-weight: 400; }
 .sheet-wide { width: 100%; margin-top: 16px; padding: 13px; }

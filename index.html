@@ -26,7 +26,6 @@
       </div>
     </header>
     <div id="notice" class="notice" hidden></div>
-    <div id="homebar" class="homebar" hidden><button class="txt sortbtn" id="btn-hsort"></button><button class="txt sortbtn" id="btn-arrange">arrange</button></div>
     <div id="grid" class="grid"></div>
     <div id="empty" class="empty" hidden></div>
   </section>
@@ -99,6 +98,8 @@
   <div class="grab" id="settings-grab"><i></i></div>
   <h3>settings</h3>
   <label class="field"><span class="dim">drive folder</span><input id="set-root" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <button class="field" id="set-sort"><span class="dim">sort folders</span><span id="set-sort-label"></span></button>
+  <button class="field" id="set-arrange"><span class="dim">arrange folders</span><span>›</span></button>
   <button class="field" id="set-all"><span class="dim">keep whole library downloaded</span><span id="set-all-state">off</span></button>
   <div class="field"><span class="dim">auto cache</span>
     <div class="seg" id="set-cap"><button data-cap="0">off</button><button data-cap="500000000">500 MB</button><button data-cap="1000000000">1 GB</button><button data-cap="3000000000">3 GB</button></div>

@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 26 · jan 1';
+const BUILD = 'build 27 · jan 1';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -812,6 +812,7 @@ const FolderSort = {
     if (k === 'custom' && !store.get('order:' + HOME, null)) setOrder(HOME, sortedProjects().map(p => p.id)); // start from what you see
     store.set('tsort:' + HOME, k); Sync.touch('tsort:' + HOME);
   },
+  label() { const k = this.mode(), g = this.groups.find(g => g.opts.some(o => o[0] === k)); return g.label + (g.opts.length > 1 ? ', ' + g.opts.find(o => o[0] === k)[1] : ''); },
   starFirst() { return !!store.get('tsort:' + HOME + '-star', false); },
   setStar(on) { const k = 'tsort:' + HOME + '-star'; on ? store.set(k, true) : store.del(k); Sync.touch(k); },
   // folders that are hidden right now (empty, for example) keep their place next to the same neighbor
@@ -1399,7 +1400,7 @@ const UI = {
   async home(state) {
     const grid = $('#grid'), empty = $('#empty'), notice = $('#notice');
     if (Arrange.dragging) return; // never redraw under a finger
-    $('#logo').textContent = CFG.APP_NAME; $('#homebar').hidden = true;
+    $('#logo').textContent = CFG.APP_NAME;
     notice.hidden = !DEMO;
     if (DEMO) notice.innerHTML = '<b>demo</b> — generated tones, not your Drive. add your Google client ID in <b>config.js</b> to connect.';
     if (!DEMO && !Auth.token() && !lib) {
@@ -1417,9 +1418,7 @@ const UI = {
       return;
     }
     empty.hidden = true;
-    const cur = Player.current(), list = sortedProjects(), arr = Arrange.on, mode = FolderSort.mode();
-    const group = FolderSort.groups.find(g => g.opts.some(o => o[0] === mode)), dir = group.opts.find(o => o[0] === mode)[1];
-    $('#homebar').hidden = arr; $('#btn-hsort').innerHTML = ICON.sort + (group.opts.length > 1 ? `${group.label}, ${dir}` : group.label);
+    const cur = Player.current(), list = sortedProjects(), arr = Arrange.on;
     grid.classList.toggle('arr', arr);
     const sig = JSON.stringify([arr, list.map(p => [p.id, p.name, p.tracks.length, p.cover?.id, Tags.of(p.id), Tags.style(p.id), Offline.pinned(p.id)]), cur?.pid]);
     if (sig === UI._homeSig && grid.children.length) return;
@@ -1624,6 +1623,7 @@ $('#btn-refresh').onclick = () => refresh(true);
 $('#btn-new').onclick = () => { if (needsDrive()) return; if (!lib) return toast('connect Drive first'); openItem({ kind: 'new', id: null, title: 'new project', mode: 'newproject' }); };
 $('#btn-settings').onclick = async () => {
   $('#set-root').value = store.get('root', '') || CFG.ROOT_FOLDER;
+  $('#set-sort-label').textContent = FolderSort.label() + ' ›';
   $('#set-account').textContent = (DEMO ? 'demo mode' : (store.get('email', '') ? 'signed in as ' + store.get('email', '') : '')) + ' · ' + BUILD;
   $('#set-usage').textContent = '…'; UI.allState(); openSheet('#settings');
   $$('#set-cap button').forEach(b => b.classList.toggle('on', +b.dataset.cap === Temp.cap()));
@@ -1631,8 +1631,8 @@ $('#btn-settings').onclick = async () => {
   try { $('#set-persist').textContent = (await navigator.storage.persisted()) ? 'yes' : 'not granted'; } catch { $('#set-persist').textContent = 'unknown'; }
 };
 $('#set-root').addEventListener('change', e => { const v = e.target.value.trim(); if (!v) return; store.set('root', v); store.del('lib'); lib = null; closeSheet('#settings'); refresh(true); });
-$('#btn-hsort').onclick = () => openSort(HOME);
-$('#btn-arrange').onclick = () => Arrange.start();
+$('#set-sort').onclick = () => { closeSheet('#settings'); openSort(HOME); };
+$('#set-arrange').onclick = () => { closeSheet('#settings'); Arrange.start(); };
 $('#arr-done').onclick = () => Arrange.end();
 $('#set-all').onclick = () => Offline.setAll(!store.get('pinAll', false));
 $$('#set-cap button').forEach(b => b.onclick = async () => { store.set('tempCap', +b.dataset.cap); $$('#set-cap button').forEach(x => x.classList.toggle('on', x === b));
