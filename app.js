@@ -5,7 +5,7 @@
 (() => {
 'use strict';
 
-const BUILD = 'build 25 · dec 15';
+const BUILD = 'build 26 · jan 1';
 const CFG = Object.assign({ CLIENT_ID: '', ROOT_FOLDER: 'musleta', APP_NAME: 'musleta', API_KEY: '' }, window.CONFIG || {});
 const DEMO = !CFG.CLIENT_ID || new URLSearchParams(location.search).has('demo');
 const SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -789,14 +789,132 @@ async function updateMediaSession() {
 let lib = DEMO ? Demo.lib() : store.get('lib', null);
 let openPid = null;
 
+/* folder sorting. stored under the pseudo-project "~home", so it travels in the same Drive marks file as song orders */
+const HOME = '~home';
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+const byColor = (a, b) => { const ks = Object.keys(COLORS), r = x => { const i = ks.indexOf(Tags.of(x.id).color); return i < 0 ? 99 : i; }; return r(a) - r(b); };
+// numbers we don't have yet (never played, length not read) go last in either direction
+const byNum = (f, dir) => (a, b) => { const x = f(a) || 0, y = f(b) || 0; return !x || !y ? (x ? -1 : y ? 1 : 0) : (x - y) * dir; };
+const played = store.get('played', {}); // folder id → last time something in it played
+const FolderSort = {
+  groups: [
+    { label: 'custom order', opts: [['custom', 'yours']] },
+    { label: 'songs added', opts: [['recent', 'newest first'], ['oldest', 'oldest first']] },
+    { label: 'last changed', opts: [['changed', 'newest first'], ['changed-asc', 'oldest first']] },
+    { label: 'last played', opts: [['played', 'recent first'], ['played-asc', 'longest ago first']] },
+    { label: 'name', opts: [['az', 'a–z'], ['za', 'z–a']] },
+    { label: 'number of songs', opts: [['count', 'most first'], ['count-asc', 'fewest first']] },
+    { label: 'total length', opts: [['length', 'longest first'], ['length-asc', 'shortest first']] },
+    { label: 'color', opts: [['color', 'grouped']] }
+  ],
+  mode() { const k = store.get('tsort:' + HOME, null) || store.get('sort', 'recent'); return this.groups.some(g => g.opts.some(o => o[0] === k)) ? k : 'recent'; },
+  set(k) {
+    if (k === 'custom' && !store.get('order:' + HOME, null)) setOrder(HOME, sortedProjects().map(p => p.id)); // start from what you see
+    store.set('tsort:' + HOME, k); Sync.touch('tsort:' + HOME);
+  },
+  starFirst() { return !!store.get('tsort:' + HOME + '-star', false); },
+  setStar(on) { const k = 'tsort:' + HOME + '-star'; on ? store.set(k, true) : store.del(k); Sync.touch(k); },
+  // folders that are hidden right now (empty, for example) keep their place next to the same neighbor
+  saveOrder(ids) {
+    const old = store.get('order:' + HOME, []), seen = new Set(ids), out = ids.slice();
+    old.forEach((id, i) => { if (!seen.has(id)) { out.splice(i ? out.indexOf(old[i - 1]) + 1 : 0, 0, id); } });
+    setOrder(HOME, out);
+  }
+};
 function sortedProjects() {
-  const ps = (lib?.projects || []).slice(), mode = store.get('sort', 'recent');
-  const loose = ps.filter(p => p.loose), rest = ps.filter(p => !p.loose);
+  const ps = (lib?.projects || []).slice(), mode = FolderSort.mode();
   const newest = p => p.added || p.modified || 0, oldest = p => (isFinite(p.first) && p.first) || p.modified || 0;
-  rest.sort(mode === 'az' ? (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })
-    : mode === 'oldest' ? (a, b) => oldest(a) - oldest(b) : (a, b) => newest(b) - newest(a));
+  const recent = (a, b) => newest(b) - newest(a);
+  if (mode === 'custom') {
+    const pos = new Map(store.get('order:' + HOME, []).map((id, i) => [id, i]));
+    const at = p => pos.has(p.id) ? pos.get(p.id) : p.loose ? 1e9 : -1; // folders you haven't placed yet show up first
+    return ps.sort((a, b) => at(a) - at(b) || recent(a, b));
+  }
+  const loose = ps.filter(p => p.loose), rest = ps.filter(p => !p.loose);
+  const secs = p => p.tracks.reduce((n, t) => n + (durOf(t) || 0), 0), az = (a, b) => natural(a.name, b.name);
+  const cmp = { recent, oldest: (a, b) => oldest(a) - oldest(b), az, za: (a, b) => az(b, a),
+    changed: byNum(p => p.modified, -1), 'changed-asc': byNum(p => p.modified, 1),
+    played: byNum(p => played[p.id], -1), 'played-asc': byNum(p => played[p.id], 1),
+    count: byNum(p => p.tracks.length, -1), 'count-asc': byNum(p => p.tracks.length, 1),
+    length: byNum(secs, -1), 'length-asc': byNum(secs, 1), color: byColor }[mode];
+  const star = FolderSort.starFirst() ? (a, b) => !!Tags.of(b.id).star - !!Tags.of(a.id).star : () => 0;
+  rest.sort((a, b) => star(a, b) || cmp(a, b) || recent(a, b));
   return rest.concat(loose);
 }
+audio.addEventListener('playing', () => { const t = Player.current(); if (!t) return; played[t.pid] = Date.now(); store.set('played', played); store.set('syncDirty', true); });
+
+/* ---------- sort picker (folders on home, songs in a project) ---------- */
+// tap an option to use it; tap the one you're on to flip its direction
+function openSort(pid) {
+  const home = pid === HOME, groups = home ? FolderSort.groups : TrackSort.groups;
+  const cur = home ? FolderSort.mode() : TrackSort.get(pid).k;
+  item = null; $('#tag-name').textContent = home ? 'sort folders' : 'sort songs';
+  const star = home ? FolderSort.starFirst() : TrackSort.starFirst(pid);
+  $('#item-body').innerHTML = groups.map((g, i) => {
+    const o = g.opts.find(x => x[0] === cur);
+    return `<button class="field sortopt${o ? ' on' : ''}" data-g="${i}"><span>${g.label}</span><span>${o ? o[1] + (g.opts.length > 1 ? ' ⇅' : ' ✓') : ''}</span></button>`;
+  }).join('') +
+    `<button class="field sortopt${star && cur !== 'custom' ? ' on' : ''}" data-star><span>★ starred on top</span><span>${cur === 'custom' ? 'not used in custom' : star ? 'on ✓' : 'off'}</span></button>` +
+    (home ? '<button class="pill sheet-wide" data-arrange>arrange folders</button>' : '');
+  const redraw = () => { if (home) UI.home(); else UI.project(pid, true); openSort(pid); };
+  $$('[data-g]', $('#item-body')).forEach(b => b.onclick = () => {
+    const os = groups[+b.dataset.g].opts, i = os.findIndex(x => x[0] === cur), k = os[(i + 1) % os.length][0];
+    if (home) FolderSort.set(k); else TrackSort.set(pid, k); redraw();
+  });
+  $('[data-star]', $('#item-body')).onclick = () => { if (cur === 'custom') return; home ? FolderSort.setStar(!star) : TrackSort.setStar(pid, !star); redraw(); };
+  const ar = $('[data-arrange]', $('#item-body')); if (ar) ar.onclick = () => { closeItem(); Arrange.start(); };
+  openSheet('#tagsheet');
+}
+
+/* ---------- arrange mode: drag folders around the home grid ---------- */
+const Arrange = {
+  on: false, dragging: false,
+  start() {
+    if (this.on || !lib?.projects.length) return;
+    FolderSort.set('custom'); this.on = true; document.body.classList.add('arranging'); $('#arrbar').hidden = false;
+    UI._homeSig = null; UI.home();
+  },
+  end() { if (!this.on) return; this.on = false; document.body.classList.remove('arranging'); $('#arrbar').hidden = true; UI._homeSig = null; UI.home(); },
+  wire(grid) { $$('.card .handle', grid).forEach(h => h.addEventListener('pointerdown', e => this.grab(e, h, grid))); },
+  grab(e, h, grid) {
+    if (this.dragging) return;
+    e.preventDefault(); e.stopPropagation();
+    const view = $('#home'), cards = $$('.card', grid), el = h.closest('.card'), start = cards.indexOf(el);
+    const slots = cards.map(c => ({ x: c.offsetLeft, y: c.offsetTop })); // measured before anything moves
+    const x0 = e.clientX, y0 = e.clientY, s0 = view.scrollTop, maxScroll = view.scrollHeight - view.clientHeight;
+    let px = x0, py = y0, target = start, raf = 0, last = performance.now();
+    this.dragging = true; el.classList.add('lifted'); h.setPointerCapture(e.pointerId);
+    const draw = () => {
+      const dx = px - x0, dy = py - y0 + view.scrollTop - s0, me = slots[start];
+      el.style.transform = `translate(${dx}px, ${dy}px) scale(1.04)`;
+      let best = Infinity, t = target;
+      slots.forEach((s, i) => { const d = Math.hypot(s.x - me.x - dx, s.y - me.y - dy); if (d < best) { best = d; t = i; } });
+      if (t === target) return; target = t;
+      cards.forEach((c, i) => { if (c === el) return;
+        const to = start < t && i > start && i <= t ? i - 1 : start > t && i < start && i >= t ? i + 1 : i;
+        c.style.transform = to === i ? '' : `translate(${slots[to].x - slots[i].x}px, ${slots[to].y - slots[i].y}px)`; });
+    };
+    const tick = now => { // hold near the top or bottom edge to scroll a long list
+      const r = view.getBoundingClientRect(), k = Math.min(40, now - last) / 16; last = now;
+      const up = r.top + 120 - py, down = py - (r.bottom - 130), v = up > 0 ? -Math.min(14, up / 6) : down > 0 ? Math.min(14, down / 6) : 0;
+      if (v) { view.scrollTop = Math.max(0, Math.min(maxScroll, view.scrollTop + v * k)); draw(); }
+      raf = requestAnimationFrame(tick);
+    };
+    const move = ev => { px = ev.clientX; py = ev.clientY; draw(); };
+    const drop = ev => {
+      cancelAnimationFrame(raf); ['pointermove', 'pointerup', 'pointercancel'].forEach((n, i) => h.removeEventListener(n, i ? drop : move));
+      if (ev.type === 'pointercancel') target = start; // interrupted (a call, a system swipe): leave things as they were
+      this.dragging = false; const ids = cards.map(c => c.dataset.pid); ids.splice(target, 0, ids.splice(start, 1)[0]);
+      if (target !== start) FolderSort.saveOrder(ids);
+      grid.classList.add('still'); cards.forEach(c => { c.style.transform = ''; }); el.classList.remove('lifted');
+      const before = cards.filter(c => c !== el)[target] || null; if (target !== start) grid.insertBefore(el, before);
+      void grid.offsetWidth; grid.classList.remove('still');
+      UI.home(); // picks up anything that changed mid-drag
+    };
+    h.addEventListener('pointermove', move); h.addEventListener('pointerup', drop); h.addEventListener('pointercancel', drop);
+    raf = requestAnimationFrame(tick);
+  }
+};
 
 async function refresh(manual = false) {
   if (DEMO) { if (manual) toast('demo library — connect Drive to see yours'); return; }
@@ -947,6 +1065,8 @@ function renderItem() {
       (multi ? actRow('playnext', 'play next') + actRow('enqueue', 'add to queue') + actRow('download', 'download all to phone') + actRow('move', 'move to…') + actRow('trash', `move ${ids.length} to trash`, 'danger') : '') +
       (item.kind === 'track' ? actRow('select', 'select (bulk edit)') + actRow('playnext', 'play next') + actRow('enqueue', 'add to queue') + actRow('download', Downloads.has(item.id) ? 'remove download' : (Offline.pinned(item.track.pid) ? 'downloaded (project saved offline)' : 'download to phone')) + actRow('rename', 'rename') + actRow('move', 'move to…') + actRow('trash', 'move to trash', 'danger') : '') +
       (item.kind === 'project' && real ? actRow('rename', 'rename') + actRow('cover', item.project.cover ? 'change cover' : 'add cover') + actRow('trash', 'move project to trash', 'danger') : '');
+    if (item.kind === 'project' && !openPid) { body.insertAdjacentHTML('beforeend', actRow('arrange', 'arrange folders'));
+      const tr = $('[data-a=trash]', body); if (tr) body.append(tr); } // trash stays last
     $$('.swatches button', body).forEach(b => b.onclick = () => { const c = b.dataset.c;
       itemIds().forEach(id => Tags.set(id, { color: c, style: c ? (Tags.of(id).style || store.get('tagStyle', 'row')) : '' })); renderItem(); rerender(); Sel.repaint(); });
     $$('[data-st]', body).forEach(b => b.onclick = () => { store.set('tagStyle', b.dataset.st); itemIds().forEach(id => Tags.set(id, { style: b.dataset.st })); renderItem(); rerender(); Sel.repaint(); });
@@ -992,6 +1112,7 @@ $('#sel-edit').onclick = () => { const ts = Sel.tracks(); if (!ts.length) return
 
 function needsDrive() { if (DEMO) return false; if (!Auth.token()) { UI.reconnect(); toast('sign in to change Drive'); return true; } return false; }
 function itemAction(a) {
+  if (a === 'arrange') { closeItem(); Arrange.start(); return; }
   if (a === 'star') { const ids = itemIds(), all = ids.every(id => Tags.of(id).star); ids.forEach(id => Tags.set(id, { star: !all })); renderItem(); rerender(); Sel.repaint(); return; }
   if (a === 'select') { const t = item.track; closeItem(); Sel.start(t); return; }
   if (a === 'back') { item.mode = item.kind === 'new' ? 'main' : 'main'; if (item.kind === 'new') return closeItem(); item.moveAfter = false; renderItem(); return; }
@@ -1129,7 +1250,7 @@ const Sync = {
   },
   touch(k) { this.t[k] = Date.now(); store.set('syncT', this.t); store.set('syncDirty', true); clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 2500); },
   doc() {
-    const d = { app: 'musleta', v: 1, saved: new Date().toISOString(), t: this.t, tags: {}, orders: {}, sorts: {}, tagStyle: store.get('tagStyle', 'row'), durs };
+    const d = { app: 'musleta', v: 1, saved: new Date().toISOString(), t: this.t, tags: {}, orders: {}, sorts: {}, tagStyle: store.get('tagStyle', 'row'), durs, played };
     for (const k of Object.keys(this.t)) {
       if (k.startsWith('tag:')) { const v = Tags.all[k.slice(4)]; if (v) d.tags[k.slice(4)] = v; }
       else if (k.startsWith('order:')) { const v = store.get(k, null); if (v) d.orders[k.slice(6)] = v; }
@@ -1152,7 +1273,8 @@ const Sync = {
       } else if (a > b) localNewer = true;
     }
     for (const [id, s] of Object.entries(d.durs || {})) if (!durs[id]) { durs[id] = s; changed = true; }
-    if (changed) { store.set('tags', Tags.all); store.set('syncT', this.t); store.set('durs', durs); UI._homeSig = null; rerender(); }
+    for (const [id, at] of Object.entries(d.played || {})) if (at > (played[id] || 0)) { played[id] = at; changed = true; }
+    if (changed) { store.set('played', played); store.set('tags', Tags.all); store.set('syncT', this.t); store.set('durs', durs); UI._homeSig = null; rerender(); }
     if (localNewer) store.set('syncDirty', true);
   },
   async push() {
@@ -1177,31 +1299,43 @@ Sync.init();
 /* ---------- track sorting ---------- */
 const fmtDate = ms => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const TrackSort = {
-  opts: [
-    { k: 'file-desc', label: 'file date, newest', f: 'modified', dir: -1 },
-    { k: 'file-asc', label: 'file date, oldest', f: 'modified', dir: 1 },
-    { k: 'added-desc', label: 'added to Drive, newest', f: 'created', dir: -1 },
-    { k: 'added-asc', label: 'added to Drive, oldest', f: 'created', dir: 1 },
-    { k: 'name', label: 'name / track #', f: null, dir: 1 },
-    { k: 'custom', label: 'custom (drag ≡)', f: null, dir: 1 }
+  groups: [
+    { label: 'custom order (drag ≡)', short: 'custom', opts: [['custom', 'yours']] },
+    { label: 'file date', f: 'modified', opts: [['file-desc', 'newest first'], ['file-asc', 'oldest first']] },
+    { label: 'added to Drive', f: 'created', opts: [['added-desc', 'newest first'], ['added-asc', 'oldest first']] },
+    { label: 'track # / file name', short: 'track #', opts: [['name', 'up'], ['name-desc', 'down']] },
+    { label: 'title', opts: [['title', 'a–z'], ['title-desc', 'z–a']] },
+    { label: 'length', opts: [['length', 'longest first'], ['length-asc', 'shortest first']] },
+    { label: 'color', opts: [['color', 'grouped']] }
   ],
   // each project remembers its own sort; new projects start on the last one you picked
-  get(pid) { const k = store.get('tsort:' + pid, null) || store.get('tsort', 'file-desc'); return this.opts.find(o => o.k === k) || this.opts[0]; },
+  get(pid) {
+    const k = store.get('tsort:' + pid, null) || store.get('tsort', 'file-desc');
+    const g = this.groups.find(g => g.opts.some(o => o[0] === k)); if (!g) return { k: 'file-desc', f: 'modified', label: 'file date, newest first' };
+    return { k, f: g.f, label: (g.short || g.label) + (g.opts.length > 1 ? ', ' + g.opts.find(o => o[0] === k)[1] : '') };
+  },
   field(pid) { return this.get(pid).f; },
-  next(pid, current) {
-    const i = this.opts.indexOf(this.get(pid)), n = this.opts[(i + 1) % this.opts.length];
-    if (n.k === 'custom' && !store.get('order:' + pid, null)) setOrder(pid, current.map(t => t.id)); // start from what you see
-    store.set('tsort:' + pid, n.k); store.set('tsort', n.k); Sync.touch('tsort:' + pid);
+  starFirst(pid) { return !!store.get('tsort:' + pid + '-star', false); },
+  setStar(pid, on) { const k = 'tsort:' + pid + '-star'; on ? store.set(k, true) : store.del(k); Sync.touch(k); },
+  set(pid, k) {
+    const p = projById(pid);
+    if (k === 'custom' && p && !store.get('order:' + pid, null)) setOrder(pid, this.apply(pid, p.tracks).map(t => t.id)); // start from what you see
+    store.set('tsort:' + pid, k); store.set('tsort', k); Sync.touch('tsort:' + pid);
   },
   apply(pid, tracks) {
-    const o = this.get(pid);
-    if (o.k === 'custom') {
+    const { k } = this.get(pid), list = tracks.slice(); // arrives in natural file-name order
+    if (k === 'custom') {
       const order = store.get('order:' + pid, []), pos = new Map(order.map((id, i) => [id, i]));
       // songs added since you arranged it go to the end, newest file date last
-      return tracks.slice().sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 1e6 + (a.modified || 0) / 1e13) - (pos.has(b.id) ? pos.get(b.id) : 1e6 + (b.modified || 0) / 1e13));
+      return list.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 1e6 + (a.modified || 0) / 1e13) - (pos.has(b.id) ? pos.get(b.id) : 1e6 + (b.modified || 0) / 1e13));
     }
-    if (!o.f) return tracks.slice(); // already in natural file-name order
-    return tracks.slice().sort((a, b) => ((a[o.f] || 0) - (b[o.f] || 0)) * o.dir);
+    if (k === 'name-desc') list.reverse();
+    const date = (f, dir) => (a, b) => ((a[f] || 0) - (b[f] || 0)) * dir;
+    const cmp = { 'file-desc': date('modified', -1), 'file-asc': date('modified', 1), 'added-desc': date('created', -1), 'added-asc': date('created', 1),
+      title: (a, b) => natural(a.title, b.title), 'title-desc': (a, b) => natural(b.title, a.title),
+      length: byNum(durOf, -1), 'length-asc': byNum(durOf, 1), color: byColor }[k] || (() => 0);
+    const star = this.starFirst(pid) ? (a, b) => !!Tags.of(b.id).star - !!Tags.of(a.id).star : () => 0;
+    return list.sort((a, b) => star(a, b) || cmp(a, b));
   }
 };
 
@@ -1264,7 +1398,8 @@ const Nav = {
 const UI = {
   async home(state) {
     const grid = $('#grid'), empty = $('#empty'), notice = $('#notice');
-    $('#logo').textContent = CFG.APP_NAME;
+    if (Arrange.dragging) return; // never redraw under a finger
+    $('#logo').textContent = CFG.APP_NAME; $('#homebar').hidden = true;
     notice.hidden = !DEMO;
     if (DEMO) notice.innerHTML = '<b>demo</b> — generated tones, not your Drive. add your Google client ID in <b>config.js</b> to connect.';
     if (!DEMO && !Auth.token() && !lib) {
@@ -1282,20 +1417,24 @@ const UI = {
       return;
     }
     empty.hidden = true;
-    const cur = Player.current(), list = sortedProjects();
-    const sig = JSON.stringify([list.map(p => [p.id, p.name, p.tracks.length, p.cover?.id, Tags.of(p.id), Tags.style(p.id), Offline.pinned(p.id)]), cur?.pid]);
+    const cur = Player.current(), list = sortedProjects(), arr = Arrange.on, mode = FolderSort.mode();
+    const group = FolderSort.groups.find(g => g.opts.some(o => o[0] === mode)), dir = group.opts.find(o => o[0] === mode)[1];
+    $('#homebar').hidden = arr; $('#btn-hsort').innerHTML = ICON.sort + (group.opts.length > 1 ? `${group.label}, ${dir}` : group.label);
+    grid.classList.toggle('arr', arr);
+    const sig = JSON.stringify([arr, list.map(p => [p.id, p.name, p.tracks.length, p.cover?.id, Tags.of(p.id), Tags.style(p.id), Offline.pinned(p.id)]), cur?.pid]);
     if (sig === UI._homeSig && grid.children.length) return;
     UI._homeSig = sig;
     grid.innerHTML = list.map(p => `
-      <button class="card${Tags.cls(p.id)}"${Tags.css(p.id)} data-pid="${esc(p.id)}">
-        <div class="cover">${p.cover ? (Covers.urls.get(p.cover.id) ? `<img alt="" class="in" src="${Covers.urls.get(p.cover.id)}">` : '<img alt="">') : `<div class="type">${esc(p.name)}</div>`}</div>
+      <${arr ? 'div' : 'button'} class="card${Tags.cls(p.id)}"${Tags.css(p.id)} data-pid="${esc(p.id)}">
+        <div class="cover">${p.cover ? (Covers.urls.get(p.cover.id) ? `<img alt="" class="in" src="${Covers.urls.get(p.cover.id)}">` : '<img alt="">') : `<div class="type">${esc(p.name)}</div>`}${arr ? `<span class="handle" aria-label="drag ${esc(p.name)}">≡</span>` : ''}</div>
         <div class="card-name">${Tags.html(p.id)}${esc(p.name)}${Tags.star(p.id)}</div>
         <div class="card-sub">${cur && cur.pid === p.id ? '<i class="playing-dot"></i>' : ''}${p.tracks.length} ${p.tracks.length === 1 ? 'song' : 'songs'}${Offline.pinned(p.id) ? ' · offline' : ''}</div>
-      </button>`).join('');
+      </${arr ? 'div' : 'button'}>`).join('');
+    if (arr) Arrange.wire(grid);
     $$('.card', grid).forEach(el => {
       const p = lib.projects.find(x => x.id === el.dataset.pid);
-      el.onclick = () => { if (wasHeld(el)) return; UI.project(p.id); };
-      longPress(el, () => openItem({ kind: 'project', id: p.id, title: p.name, project: p }));
+      if (!arr) { el.onclick = () => { if (wasHeld(el)) return; UI.project(p.id); };
+        longPress(el, () => openItem({ kind: 'project', id: p.id, title: p.name, project: p })); }
       if (p.cover && !Covers.urls.get(p.cover.id)) Covers.url(p.cover).then(u => { const img = $('img', el); if (u && img) { img.onload = () => img.classList.add('in'); img.src = u; } });
     });
   },
@@ -1326,7 +1465,7 @@ const UI = {
     const dragOk = custom && f === 'all' && !Sel.on;
     UI._shown = shown; $('#tracks').classList.toggle('selecting', Sel.on);
     $('#btn-sort').innerHTML = ICON.sort + esc(sort.label);
-    $('#btn-sort').onclick = () => { TrackSort.next(pid, list); UI.project(pid, true); };
+    $('#btn-sort').onclick = () => { openSort(pid); };
     $('#tracks').innerHTML = shown.map((t, i) => `
       <li class="track${cur && cur.id === t.id ? ' now' : ''}${Tags.cls(t.id)}${Sel.on && Sel.ids.has(t.id) ? ' picked' : ''}"${Tags.css(t.id)} data-id="${esc(t.id)}" data-i="${i}">
         <span class="n">${Sel.on ? '<i class="chk"></i>' : String(i + 1).padStart(2, '0')}</span>
@@ -1485,7 +1624,6 @@ $('#btn-refresh').onclick = () => refresh(true);
 $('#btn-new').onclick = () => { if (needsDrive()) return; if (!lib) return toast('connect Drive first'); openItem({ kind: 'new', id: null, title: 'new project', mode: 'newproject' }); };
 $('#btn-settings').onclick = async () => {
   $('#set-root').value = store.get('root', '') || CFG.ROOT_FOLDER;
-  $$('.seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === store.get('sort', 'recent')));
   $('#set-account').textContent = (DEMO ? 'demo mode' : (store.get('email', '') ? 'signed in as ' + store.get('email', '') : '')) + ' · ' + BUILD;
   $('#set-usage').textContent = '…'; UI.allState(); openSheet('#settings');
   $$('#set-cap button').forEach(b => b.classList.toggle('on', +b.dataset.cap === Temp.cap()));
@@ -1493,7 +1631,9 @@ $('#btn-settings').onclick = async () => {
   try { $('#set-persist').textContent = (await navigator.storage.persisted()) ? 'yes' : 'not granted'; } catch { $('#set-persist').textContent = 'unknown'; }
 };
 $('#set-root').addEventListener('change', e => { const v = e.target.value.trim(); if (!v) return; store.set('root', v); store.del('lib'); lib = null; closeSheet('#settings'); refresh(true); });
-$$('.seg button').forEach(b => b.onclick = () => { store.set('sort', b.dataset.sort); $$('.seg button').forEach(x => x.classList.toggle('on', x === b)); UI.home(); });
+$('#btn-hsort').onclick = () => openSort(HOME);
+$('#btn-arrange').onclick = () => Arrange.start();
+$('#arr-done').onclick = () => Arrange.end();
 $('#set-all').onclick = () => Offline.setAll(!store.get('pinAll', false));
 $$('#set-cap button').forEach(b => b.onclick = async () => { store.set('tempCap', +b.dataset.cap); $$('#set-cap button').forEach(x => x.classList.toggle('on', x === b));
   if (!Temp.cap()) await Temp.clear(); else await Temp.evict(); });

@@ -26,6 +26,7 @@
       </div>
     </header>
     <div id="notice" class="notice" hidden></div>
+    <div id="homebar" class="homebar" hidden><button class="txt sortbtn" id="btn-hsort"></button><button class="txt sortbtn" id="btn-arrange">arrange</button></div>
     <div id="grid" class="grid"></div>
     <div id="empty" class="empty" hidden></div>
   </section>
@@ -98,9 +99,6 @@
   <div class="grab" id="settings-grab"><i></i></div>
   <h3>settings</h3>
   <label class="field"><span class="dim">drive folder</span><input id="set-root" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-  <div class="field"><span class="dim">sort projects</span>
-    <div class="seg"><button data-sort="recent">newest</button><button data-sort="oldest">oldest</button><button data-sort="az">a–z</button></div>
-  </div>
   <button class="field" id="set-all"><span class="dim">keep whole library downloaded</span><span id="set-all-state">off</span></button>
   <div class="field"><span class="dim">auto cache</span>
     <div class="seg" id="set-cap"><button data-cap="0">off</button><button data-cap="500000000">500 MB</button><button data-cap="1000000000">1 GB</button><button data-cap="3000000000">3 GB</button></div>
@@ -128,6 +126,12 @@
   <span id="sel-count"></span>
   <button class="pill" id="sel-edit">edit</button>
   <button class="txt" id="sel-done">done</button>
+</div>
+
+<!-- arrange folders bar -->
+<div id="arrbar" class="selbar" hidden>
+  <span class="grow">drag ≡ to move folders</span>
+  <button class="pill" id="arr-done">done</button>
 </div>
 
 <div id="scrim" class="scrim"></div>
